@@ -23,7 +23,6 @@
 package io.bosonnetwork.ice;
 
 import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
@@ -73,7 +72,7 @@ public final class Candidate {
      * @param componentId 1-based ICE component identifier (typically {@code 1})
      * @param type candidate type
      * @param transport transport protocol
-     * @param foundation non-empty candidate foundation (1..64 UTF-8 bytes)
+     * @param foundation non-empty candidate foundation (1..32 ASCII ICE characters: {@code A-Z}, {@code a-z}, {@code 0-9}, {@code +}, {@code -})
      * @param address resolved candidate socket address
      * @return a new builder
      */
@@ -83,8 +82,8 @@ public final class Candidate {
     }
 
     /**
-     * Parses an SDP candidate attribute string (with or without leading {@code a=candidate:})
-     * using {@code rice-proto}'s RFC 8445 parser.
+     * Parses an SDP candidate attribute string (with or without leading {@code a=candidate:} or
+     * {@code candidate:}) using {@code rice-proto}'s RFC 8445 parser.
      *
      * @param sdp the SDP candidate string
      * @return the parsed candidate
@@ -94,7 +93,13 @@ public final class Candidate {
         if (sdp == null || sdp.isEmpty()) {
             throw new IllegalArgumentException("sdp must not be null or empty");
         }
-        return Native.candidateParseSdp(sdp);
+        String normalized = sdp;
+        if (normalized.startsWith("candidate:")) {
+            normalized = "a=" + normalized;
+        } else if (!normalized.startsWith("a=candidate:")) {
+            normalized = "a=candidate:" + normalized;
+        }
+        return Native.candidateParseSdp(normalized);
     }
 
     /**
@@ -257,11 +262,16 @@ public final class Candidate {
             if (transport == null) {
                 throw new IllegalArgumentException("transport must not be null");
             }
-            if (foundation == null || foundation.isEmpty()) {
-                throw new IllegalArgumentException("foundation must not be null or empty");
+            if (foundation == null || foundation.isEmpty() || foundation.length() > 32) {
+                throw new IllegalArgumentException("foundation must be 1..32 ASCII ICE characters");
             }
-            if (foundation.getBytes(StandardCharsets.UTF_8).length > 64) {
-                throw new IllegalArgumentException("foundation must be at most 64 UTF-8 bytes");
+            for (int i = 0; i < foundation.length(); i++) {
+                char c = foundation.charAt(i);
+                boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                        || (c >= '0' && c <= '9') || c == '+' || c == '-';
+                if (!ok) {
+                    throw new IllegalArgumentException("foundation contains invalid ICE character: " + c);
+                }
             }
             if (address == null || address.isUnresolved()) {
                 throw new IllegalArgumentException("address must be non-null and resolved");

@@ -391,7 +391,13 @@ fn candidate_from_c(cand: &BosonIceCandidate) -> Result<Candidate, i32> {
         return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
     }
     let flen = cand.foundation_len as usize;
-    if flen == 0 || flen > BOSON_ICE_MAX_FOUNDATION {
+    if flen == 0 || flen > 32 || flen > BOSON_ICE_MAX_FOUNDATION {
+        return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
+    }
+    if !cand.foundation[..flen]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
+    {
         return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
     }
     let foundation = std::str::from_utf8(&cand.foundation[..flen])
@@ -1222,7 +1228,6 @@ pub unsafe extern "C" fn boson_ice_agent_close(
             Err(code) => return code,
         };
         let wrapper = unsafe { &mut *agent };
-        wrapper.pending_recv.clear();
         wrapper.agent.close(now);
         BOSON_ICE_OK
     }))
@@ -1418,6 +1423,21 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
             || (data_out_len > 0 && data_out.is_null())
         {
             return BOSON_ICE_ERR_INVALID_ARGUMENT;
+        }
+        if packet_len > 0 && data_out_len > 0 {
+            let p_start = packet as usize;
+            let o_start = data_out as usize;
+            let p_end = match p_start.checked_add(packet_len) {
+                Some(end) => end,
+                None => return BOSON_ICE_ERR_INVALID_ARGUMENT,
+            };
+            let o_end = match o_start.checked_add(data_out_len) {
+                Some(end) => end,
+                None => return BOSON_ICE_ERR_INVALID_ARGUMENT,
+            };
+            if p_start < o_end && o_start < p_end {
+                return BOSON_ICE_ERR_INVALID_ARGUMENT;
+            }
         }
         let transport = match transport_from_c(transport) {
             Ok(t) => t,

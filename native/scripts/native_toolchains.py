@@ -152,6 +152,8 @@ def prepare_driver(work, lock):
     driver = work / 'driver'
     (driver / 'src').mkdir(parents=True, exist_ok=True)
     manifest = (config.ROOT / 'native/cmake/Cargo.toml.in').read_text()
+    manifest = manifest.replace('@boson_rice_proto_version@', config.UPSTREAM['rice_proto'])
+    manifest = manifest.replace('@boson_stun_proto_version@', config.UPSTREAM['stun_proto'])
     config.write_if_changed(driver / 'Cargo.toml', manifest)
     config.write_if_changed(driver / 'src/lib.rs', (config.ROOT / 'native/src/main/rust/lib.rs').read_text())
     if lock.is_file():

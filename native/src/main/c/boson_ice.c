@@ -398,10 +398,20 @@ static bool to_c_candidate(JNIEnv *env, jint component_id, jint candidate_type, 
     uint8_t *fbytes = NULL;
     size_t flen = 0;
     if (!copy_utf8_string(env, foundation, &fbytes, &flen)) return false;
-    if (flen == 0 || flen > BOSON_ICE_MAX_FOUNDATION) {
+    if (flen == 0 || flen > 32) {
         free(fbytes);
-        throw_iae(env, "Candidate foundation length must be 1..64 bytes");
+        throw_iae(env, "Candidate foundation length must be 1..32 ASCII ICE characters");
         return false;
+    }
+    for (size_t i = 0; i < flen; i++) {
+        uint8_t c = fbytes[i];
+        bool ok_char = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9') || c == '+' || c == '-';
+        if (!ok_char) {
+            free(fbytes);
+            throw_iae(env, "Candidate foundation contains invalid character");
+            return false;
+        }
     }
     memcpy(out->foundation, fbytes, flen);
     free(fbytes);
@@ -1304,6 +1314,17 @@ JNIEXPORT jobject JNICALL JN(streamHandleRecv)(JNIEnv *env, jclass type, jlong h
     uint8_t *out_ptr = NULL;
     size_t out_size = 0;
     if (!direct_slice(env, data_out, data_out_pos, data_out_len, true, &out_ptr, &out_size)) return NULL;
+
+    if (pkt_size > 0 && out_size > 0) {
+        uintptr_t p_start = (uintptr_t) pkt_ptr;
+        uintptr_t p_end = p_start + pkt_size;
+        uintptr_t o_start = (uintptr_t) out_ptr;
+        uintptr_t o_end = o_start + out_size;
+        if (p_start < o_end && o_start < p_end) {
+            throw_iae(env, "packet and dataOut buffers must not overlap");
+            return NULL;
+        }
+    }
 
     BosonIceRecvResult res;
     int32_t rc = boson_ice_stream_handle_recv(PTR(BosonIceAgent, handle),

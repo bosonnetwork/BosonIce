@@ -85,6 +85,10 @@ class IceAgentTest {
         assertNull(parsed.tcpType());
         assertNull(parsed.relatedAddress());
 
+        // Documented alternative forms: "candidate:..." and bare value without prefix.
+        assertEquals(parsed, Candidate.parseSdp(sdp.substring("a=".length())));
+        assertEquals(parsed, Candidate.parseSdp(sdp.substring("a=candidate:".length())));
+
         Candidate srflx = Candidate.builder(1, CandidateType.SERVER_REFLEXIVE, TransportType.UDP,
                 "f2", addr("203.0.113.5", 41000))
                 .priority(1694498815L)
@@ -626,20 +630,180 @@ class IceAgentTest {
     }
 
     @Test
-    void candidateBuilderRejectsFoundationExceeding64Utf8Bytes() {
+    void candidateBuilderValidatesFoundationIceGrammar() {
         InetSocketAddress a = addr("192.0.2.10", 5000);
-        String exact64 = "a".repeat(64);
-        Candidate ok = Candidate.builder(1, CandidateType.HOST, TransportType.UDP, exact64, a).build();
-        assertEquals(exact64, ok.foundation());
+        String exact32 = "AbCdEf0123456789+-AbCdEf01234567";
+        assertEquals(32, exact32.length());
+        Candidate ok = Candidate.builder(1, CandidateType.HOST, TransportType.UDP, exact32, a)
+                .priority(2130706431L)
+                .build();
+        assertEquals(exact32, ok.foundation());
+        assertEquals(exact32, Candidate.parseSdp(ok.toSdpString()).foundation());
 
-        String ascii65 = "a".repeat(65);
+        String ascii33 = "a".repeat(33);
         assertThrows(IllegalArgumentException.class,
-                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, ascii65, a));
+                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, ascii33, a));
 
-        // 22 3-byte UTF-8 chars = 66 UTF-8 bytes (> 64 byte limit).
-        String utf8Over64 = "\u20AC".repeat(22);
         assertThrows(IllegalArgumentException.class,
-                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, utf8Over64, a));
+                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, "f\u20AC", a));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, "bad space", a));
+    }
+
+    @Test
+    void handleRecvRejectsOverlappingDirectBuffersAndAllowsDisjointSlices() {
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int streamId = agent.addStream();
+            int compId = agent.addComponent(streamId);
+
+            ByteBuffer shared = ByteBuffer.allocateDirect(64);
+            shared.position(0).limit(32);
+            ByteBuffer sameSlice = shared.duplicate();
+            sameSlice.position(16).limit(48);
+
+            // Identical buffer
+            assertThrows(IllegalArgumentException.class, () -> agent.handleRecv(
+                    streamId, compId, TransportType.UDP,
+                    addr("198.51.100.2", 6000), addr("192.0.2.1", 5000),
+                    shared, shared, 0L));
+
+            // Partially overlapping slices of the same direct buffer
+            assertThrows(IllegalArgumentException.class, () -> agent.handleRecv(
+                    streamId, compId, TransportType.UDP,
+                    addr("198.51.100.2", 6000), addr("192.0.2.1", 5000),
+                    shared, sameSlice, 0L));
+
+            // Disjoint slices of the same parent direct buffer must succeed
+            ByteBuffer inSlice = shared.duplicate();
+            inSlice.position(0).limit(16);
+            ByteBuffer outSlice = shared.duplicate();
+            outSlice.position(16).limit(64);
+            RecvResult res = agent.handleRecv(
+                    streamId, compId, TransportType.UDP,
+                    addr("198.51.100.2", 6000), addr("192.0.2.1", 5000),
+                    inSlice, outSlice, 0L);
+            assertFalse(res.handledAsIce());
+            assertEquals(0, res.dataLength());
+        }
+    }
+
+    @Test
+    void bufferedRecvPayloadsPreservedDuringGracefulClose() {
+        InetSocketAddress addrA = addr("192.0.2.1", 5000);
+        InetSocketAddress addrB = addr("198.51.100.2", 6000);
+
+        try (IceAgent agentA = new IceAgent(IceConfig.builder().controlling(true).build());
+             IceAgent agentB = new IceAgent(IceConfig.builder().controlling(false).build())) {
+
+            int streamA = agentA.addStream();
+            int compA = agentA.addComponent(streamA);
+            int streamB = agentB.addStream();
+            int compB = agentB.addComponent(streamB);
+
+            IceCredentials credsA = IceCredentials.random();
+            IceCredentials credsB = IceCredentials.random();
+            agentA.setLocalCredentials(streamA, credsA);
+            agentA.setRemoteCredentials(streamA, credsB);
+            agentB.setLocalCredentials(streamB, credsB);
+            agentB.setRemoteCredentials(streamB, credsA);
+
+            agentA.gatherCandidates(streamA, compA,
+                    List.of(LocalSocket.udp(addrA)), Collections.emptyList(), Collections.emptyList());
+            agentB.gatherCandidates(streamB, compB,
+                    List.of(LocalSocket.udp(addrB)), Collections.emptyList(), Collections.emptyList());
+
+            long now = 0L;
+            List<Candidate> candsA = new ArrayList<>();
+            List<Candidate> candsB = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                PollEvent ev = agentA.poll(now);
+                if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                    candsA.add(ev.candidate());
+                } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                    break;
+                }
+            }
+            for (int i = 0; i < 16; i++) {
+                PollEvent ev = agentB.poll(now);
+                if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                    candsB.add(ev.candidate());
+                } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                    break;
+                }
+            }
+            for (Candidate c : candsB) {
+                agentA.addRemoteCandidate(streamA, c);
+            }
+            for (Candidate c : candsA) {
+                agentB.addRemoteCandidate(streamB, c);
+            }
+            agentA.endOfLocalCandidates(streamA);
+            agentA.endOfRemoteCandidates(streamA);
+            agentB.endOfLocalCandidates(streamB);
+            agentB.endOfRemoteCandidates(streamB);
+
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            Queue<Packet> toA = new ArrayDeque<>();
+            Queue<Packet> toB = new ArrayDeque<>();
+
+            for (int iter = 0; iter < 200; iter++) {
+                long waitA = drainPoll(agentA, now);
+                long waitB = drainPoll(agentB, now);
+                drainTransmits(agentA, now, txBuf, toB);
+                drainTransmits(agentB, now, txBuf, toA);
+                boolean delivered = false;
+                while (!toA.isEmpty()) {
+                    Packet p = toA.poll();
+                    rxBuf.clear();
+                    rxBuf.put(p.bytes).flip();
+                    dataBuf.clear();
+                    agentA.handleRecv(streamA, compA, p.transport, p.from, p.to, rxBuf, dataBuf, now);
+                    delivered = true;
+                }
+                while (!toB.isEmpty()) {
+                    Packet p = toB.poll();
+                    rxBuf.clear();
+                    rxBuf.put(p.bytes).flip();
+                    dataBuf.clear();
+                    agentB.handleRecv(streamB, compB, p.transport, p.from, p.to, rxBuf, dataBuf, now);
+                    delivered = true;
+                }
+                if (agentA.componentState(streamA, compA) == ComponentState.CONNECTED
+                        && agentB.componentState(streamB, compB) == ComponentState.CONNECTED) {
+                    break;
+                }
+                if (!delivered) {
+                    long next = Math.min(waitA, waitB);
+                    now = next > now ? next : now + 10 * ONE_MS;
+                }
+            }
+            assertEquals(ComponentState.CONNECTED, agentB.componentState(streamB, compB));
+
+            // Send an application payload and buffer it on B by passing dataOut == null.
+            byte[] payload = "keep-me-across-initiate-close".getBytes(StandardCharsets.UTF_8);
+            ByteBuffer in = ByteBuffer.allocateDirect(payload.length);
+            in.put(payload).flip();
+            ByteBuffer wire = ByteBuffer.allocateDirect(256);
+            TransmitInfo tx = agentA.sendData(streamA, compA, in, wire, now);
+            wire.flip();
+            RecvResult queued = agentB.handleRecv(streamB, compB, tx.transport(), tx.from(), tx.to(),
+                    wire, null, now);
+            assertTrue(queued.hasMoreData());
+
+            // Initiate graceful close on B, then verify queued payload is still readable via pollRecv().
+            agentB.initiateClose(now + ONE_MS);
+            ByteBuffer drained = ByteBuffer.allocateDirect(256);
+            PendingPacket pkt = agentB.pollRecv(streamB, drained);
+            assertNotNull(pkt);
+            assertEquals(payload.length, pkt.length());
+            drained.flip();
+            byte[] got = new byte[pkt.length()];
+            drained.get(got);
+            assertArrayEquals(payload, got);
+        }
     }
 
     private static boolean pollUntilClosed(IceAgent agent, long now) {

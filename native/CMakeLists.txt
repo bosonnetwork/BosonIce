@@ -159,7 +159,7 @@ if(MSVC)
     set_property(TARGET boson_ice PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
     target_compile_options(boson_ice PRIVATE /W4 /WX /wd4100)
     target_link_libraries(boson_ice PRIVATE
-        advapi32 bcrypt kernel32 ntdll userenv ws2_32)
+        advapi32 bcrypt dbghelp kernel32 ntdll synchronization userenv ws2_32)
 else()
     target_compile_options(boson_ice PRIVATE
         -Wall -Wextra -Werror -Wno-unused-parameter)

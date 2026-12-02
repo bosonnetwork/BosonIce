@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "rust_minimum": "1.85.0",
+  "cmake_minimum": "3.22",
+  "windows_image_prefix": "boson-ice-toolchain:windows-",
+  "linux_image_prefix": "boson-ice-toolchain:linux-",
+  "windows_sdk": "10.0.26100",
+  "windows_crt_component": "14.44.17.14",
+  "android": {
+    "api": 33,
+    "minimum_revision": "30.0.16248370"
+  }
+}

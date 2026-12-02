@@ -23,18 +23,23 @@ mvn verify
 Tests run under `-Xcheck:jni` and validate both the ICE/STUN/TURN state machines and the isolated
 native loader ABI/version mismatch fixtures.
 
-## Building Android ARM64 (`arm64-v8a`)
+## Cross-Building All Six Platforms
 
 ```sh
-ANDROID_NDK_HOME=/path/to/ndk \
-  cmake -S native --preset android-arm64 -B .build/cmake-android \
-        -DCMAKE_INSTALL_PREFIX=.build/android-install \
-        -DBOSON_BINDING_ABI=1 -DBOSON_BINDING_VERSION=0.4.3.1-SNAPSHOT
-cmake --build .build/cmake-android --parallel 4
-cmake --install .build/cmake-android --prefix .build/android-install
-mkdir -p .build/staged/android/arm64-v8a
-cp .build/android-install/native/android-aarch64/libboson_ice.so .build/staged/android/arm64-v8a/
-cp .build/android-install/native/android-aarch64/build-info.json .build/staged/android/
+python3 native/scripts/build_native.py --all
+mvn -Pdistribution verify -Dgpg.skip=true
+```
+
+This builds and verifies `linux-x86_64`, `linux-aarch64` (AlmaLinux 8.10 / glibc 2.28 Docker),
+`macos-aarch64` (macOS 11.0), `android-aarch64` (`arm64-v8a`, API 33+, 16 KB page aligned),
+`windows-x86_64`, and `windows-aarch64` (Windows 10 static CRT via `cargo-xwin` Docker),
+checks exported JNI symbols and platform baselines for every binary, and packages all five
+desktop classifier JARs plus the Android AAR.
+
+To build a single target (for example Android ARM64 only):
+
+```sh
+python3 native/scripts/build_native.py --target android-arm64
 mvn -Pandroid verify
 ```
 

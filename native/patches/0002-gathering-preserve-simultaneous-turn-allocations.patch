@@ -1,0 +1,22 @@
+diff --git a/src/gathering.rs b/src/gathering.rs
+index 8b5e37d..cf2cb22 100644
+--- a/src/gathering.rs
++++ b/src/gathering.rs
+@@ -569,7 +569,7 @@ impl StunGatherer {
+         }
+ 
+         let mut turn_ret = None;
+-        for (idx, request) in self.requests.iter_mut().enumerate() {
++        'requests: for (idx, request) in self.requests.iter_mut().enumerate() {
+             if request.completed {
+                 continue;
+             }
+@@ -662,7 +662,7 @@ impl StunGatherer {
+                                         turn_ret = Some((idx, cand));
+                                     }
+                                 }
+-                                break;
++                                break 'requests;
+                             }
+                             _ => (),
+                         }

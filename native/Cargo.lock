@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "rice-proto",
  "stun-proto",
+ "turn-client-proto",
 ]
 
 [[package]]
@@ -280,8 +281,6 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 [[package]]
 name = "rice-proto"
 version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "317f44f4204b7b156ad8eb1986501b2b3f5f2f61d52376f245c2611caf8298ac"
 dependencies = [
  "byteorder",
  "nom",

@@ -31,6 +31,10 @@ crate-type = ["staticlib"]
 [dependencies]
 rice-proto = { version = "=@boson_rice_proto_version@", default-features = false, features = ["std"] }
 stun-proto = { version = "=@boson_stun_proto_version@", default-features = false, features = ["std"] }
+turn-client-proto = { version = "=@boson_turn_client_proto_version@", default-features = false }
+
+[patch.crates-io]
+rice-proto = { path = "vendor/rice-proto-@boson_rice_proto_version@" }
 
 [profile.release]
 debug = false

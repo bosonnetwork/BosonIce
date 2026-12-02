@@ -31,6 +31,7 @@ import subprocess
 import buildlog
 import native_config as config
 from native_config import TARGETS, output
+import prepare_rice_proto
 
 
 def revision_parts(text):
@@ -147,17 +148,19 @@ def prepare_windows_toolchain(target, pins, cache, work, env):
     return toolchain
 
 
-def prepare_driver(work, lock):
+def prepare_driver(work, lock, env=None):
     """Materialize a temporary driver crate for --update-lock and --update-notices."""
     driver = work / 'driver'
     (driver / 'src').mkdir(parents=True, exist_ok=True)
     manifest = (config.ROOT / 'native/cmake/Cargo.toml.in').read_text()
     manifest = manifest.replace('@boson_rice_proto_version@', config.UPSTREAM['rice_proto'])
     manifest = manifest.replace('@boson_stun_proto_version@', config.UPSTREAM['stun_proto'])
+    manifest = manifest.replace('@boson_turn_client_proto_version@', config.UPSTREAM['turn_client_proto'])
     config.write_if_changed(driver / 'Cargo.toml', manifest)
     config.write_if_changed(driver / 'src/lib.rs', (config.ROOT / 'native/src/main/rust/lib.rs').read_text())
     if lock.is_file():
         config.write_if_changed(driver / 'Cargo.lock', lock.read_text())
+    prepare_rice_proto.prepare_rice_proto(config.ROOT / 'native', driver, env=env)
     return driver
 
 
@@ -179,15 +182,37 @@ def collect_licenses(driver, work, cargo_home, triple, env, offline=True):
         if name == 'boson-ice-build':
             continue
         directories = list(cargo_home.glob(f'registry/src/*/{name}-{version}'))
+        vendored = driver / 'vendor' / f'{name}-{version}'
+        if vendored.is_dir():
+            directories.insert(0, vendored)
+        if not directories:
+            raise RuntimeError('Crate source not found for resolved dependency ' + name + '-' + version)
         notices = []
+        spdx_license = None
         for directory in directories:
+            if spdx_license is None:
+                manifest_file = directory / 'Cargo.toml'
+                if manifest_file.is_file():
+                    match = re.search(r'^license\s*=\s*"([^"]+)"', manifest_file.read_text(errors='replace'), re.M)
+                    if match:
+                        spdx_license = match.group(1)
             for path in sorted(directory.iterdir()):
-                if path.is_file() and path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'UNLICENSE')):
+                if path.is_file() and path.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE', 'UNLICENSE')):
                     target = destination / f'{name}-{version}' / path.name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, target)
                     notices.append(target.relative_to(destination).as_posix())
-        if not notices:
-            raise RuntimeError('No license notice found for resolved dependency ' + name + '-' + version)
-        records.append({'package': name, 'version': version, 'notices': sorted(set(notices))})
+                elif path.is_dir() and path.name.upper() in ('LICENSES', 'LICENCES'):
+                    for child in sorted(path.iterdir()):
+                        if child.is_file():
+                            target = destination / f'{name}-{version}' / path.name / child.name
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(child, target)
+                            notices.append(target.relative_to(destination).as_posix())
+        if not notices and not spdx_license:
+            raise RuntimeError('No license notice or SPDX license found for resolved dependency ' + name + '-' + version)
+        record = {'package': name, 'version': version, 'notices': sorted(set(notices))}
+        if spdx_license:
+            record['license'] = spdx_license
+        records.append(record)
     return records

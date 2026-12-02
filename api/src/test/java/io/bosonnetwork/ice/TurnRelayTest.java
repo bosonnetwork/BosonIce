@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -38,9 +39,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
@@ -349,6 +352,413 @@ class TurnRelayTest {
         }
     }
 
+    @Test
+    void turnTcpHandlesMultipleRelayedFramesInSingleRead() throws Exception {
+        InetSocketAddress turnServerAddr = addr("203.0.113.20", 3478);
+        InetSocketAddress relayAddrA = addr("203.0.113.20", 51001);
+        InetSocketAddress clientTcpBaseA = addr("192.0.2.21", 41000);
+        InetSocketAddress clientTcpSockA = addr("192.0.2.21", 41001);
+        InetSocketAddress peerHostB = addr("198.51.100.31", 46000);
+
+        MiniTurnServer turn = new MiniTurnServer(turnServerAddr, relayAddrA, "boson-realm", "alice", "secret123");
+
+        try (IceAgent agentA = new IceAgent(IceConfig.builder().controlling(true).build());
+             IceAgent agentB = new IceAgent(IceConfig.builder().controlling(false).build())) {
+
+            int streamA = agentA.addStream();
+            int compA = agentA.addComponent(streamA);
+            int streamB = agentB.addStream();
+            int compB = agentB.addComponent(streamB);
+
+            IceCredentials credsA = IceCredentials.random();
+            IceCredentials credsB = IceCredentials.random();
+            agentA.setLocalCredentials(streamA, credsA);
+            agentA.setRemoteCredentials(streamA, credsB);
+            agentB.setLocalCredentials(streamB, credsB);
+            agentB.setRemoteCredentials(streamB, credsA);
+
+            TurnServer turnCfgA = TurnServer.builder(
+                    TransportType.TCP, clientTcpBaseA, turnServerAddr, "alice", "secret123").build();
+            agentA.gatherCandidates(streamA, compA,
+                    Collections.emptyList(), Collections.emptyList(), List.of(turnCfgA));
+            agentB.gatherCandidates(streamB, compB,
+                    List.of(LocalSocket.udp(peerHostB)), Collections.emptyList(), Collections.emptyList());
+
+            long now = 0L;
+            List<Candidate> candsA = new ArrayList<>();
+            List<Candidate> candsB = new ArrayList<>();
+            boolean doneA = false;
+            boolean doneB = false;
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+
+            for (int i = 0; i < 100 && (!doneA || !doneB); i++) {
+                while (true) {
+                    PollEvent ev = agentA.poll(now);
+                    if (ev.type() == PollEventType.ALLOCATE_SOCKET) {
+                        assertEquals(TransportType.TCP, ev.transport());
+                        assertEquals(turnServerAddr, ev.to());
+                        agentA.allocatedSocket(ev.streamId(), ev.componentId(), ev.transport(),
+                                ev.from(), ev.to(), clientTcpSockA, now);
+                    } else if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                        candsA.add(ev.candidate());
+                    } else if (ev.type() == PollEventType.GATHERING_COMPLETE) {
+                        doneA = true;
+                    } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                        break;
+                    }
+                }
+                while (true) {
+                    PollEvent ev = agentB.poll(now);
+                    if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                        candsB.add(ev.candidate());
+                    } else if (ev.type() == PollEventType.GATHERING_COMPLETE) {
+                        doneB = true;
+                    } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                        break;
+                    }
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agentA.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    assertEquals(TransportType.TCP, tx.transport());
+                    assertEquals(turnServerAddr, tx.to());
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    if (reply != null) {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agentA.handleRecv(streamA, compA, TransportType.TCP, turnServerAddr, tx.from(),
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now += 10 * ONE_MS;
+            }
+
+            assertTrue(doneA, "Agent A TURN-TCP gathering should complete");
+            assertTrue(doneB, "Agent B gathering should complete");
+            assertEquals(1, candsA.size());
+            assertEquals(CandidateType.RELAYED, candsA.get(0).type());
+
+            agentA.addRemoteCandidate(streamA, candsB.get(0));
+            agentB.addRemoteCandidate(streamB, candsA.get(0));
+            agentA.endOfLocalCandidates(streamA);
+            agentA.endOfRemoteCandidates(streamA);
+            agentB.endOfLocalCandidates(streamB);
+            agentB.endOfRemoteCandidates(streamB);
+
+            Queue<Packet> toA = new ArrayDeque<>();
+            Queue<Packet> toB = new ArrayDeque<>();
+            for (int iter = 0; iter < 300; iter++) {
+                long waitA = drainPoll(agentA, now, null);
+                long waitB = drainPoll(agentB, now, null);
+
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agentA.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    assertEquals(TransportType.TCP, tx.transport());
+                    turn.handleFromClientRoute(tx.from(), raw, toA, toB);
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agentB.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] wrapped = turn.handleFromPeer(tx.from(), raw, true);
+                    if (wrapped != null) {
+                        toA.add(new Packet(turnServerAddr, clientTcpSockA, wrapped));
+                    }
+                }
+
+                boolean delivered = false;
+                while (!toA.isEmpty()) {
+                    Packet p = toA.poll();
+                    rxBuf.clear();
+                    rxBuf.put(p.bytes).flip();
+                    dataBuf.clear();
+                    agentA.handleRecv(streamA, compA, TransportType.TCP, p.from, p.to, rxBuf, dataBuf, now);
+                    delivered = true;
+                }
+                while (!toB.isEmpty()) {
+                    Packet p = toB.poll();
+                    rxBuf.clear();
+                    rxBuf.put(p.bytes).flip();
+                    dataBuf.clear();
+                    agentB.handleRecv(streamB, compB, TransportType.UDP, p.from, p.to, rxBuf, dataBuf, now);
+                    delivered = true;
+                }
+
+                if (agentA.componentState(streamA, compA) == ComponentState.CONNECTED
+                        && agentB.componentState(streamB, compB) == ComponentState.CONNECTED
+                        && agentA.selectedPair(streamA, compA) != null
+                        && agentB.selectedPair(streamB, compB) != null) {
+                    break;
+                }
+                if (!delivered) {
+                    long next = Math.min(waitA, waitB);
+                    now = next > now ? next : now + 10 * ONE_MS;
+                }
+            }
+
+            assertEquals(ComponentState.CONNECTED, agentA.componentState(streamA, compA));
+            assertEquals(ComponentState.CONNECTED, agentB.componentState(streamB, compB));
+            SelectedPair pairA = agentA.selectedPair(streamA, compA);
+            assertNotNull(pairA);
+            assertNotNull(pairA.localTurn());
+            assertEquals(TransportType.TCP, pairA.localTurn().transport());
+
+            // Deliver TWO relayed payloads coalesced in a SINGLE TCP read.
+            byte[] payload1 = "A-first-turn-tcp-frame-payload".getBytes(StandardCharsets.UTF_8);
+            byte[] payload2 = "B-second-turn-tcp-frame-payload-longer".getBytes(StandardCharsets.UTF_8);
+            byte[] frame1 = turn.handleFromPeer(peerHostB, payload1, true);
+            byte[] frame2 = turn.handleFromPeer(peerHostB, payload2, true);
+            assertNotNull(frame1);
+            assertNotNull(frame2);
+
+            rxBuf.clear();
+            rxBuf.put(frame1);
+            rxBuf.put(frame2);
+            rxBuf.flip();
+            dataBuf.clear();
+
+            RecvResult first = agentA.handleRecv(streamA, compA, TransportType.TCP,
+                    turnServerAddr, clientTcpSockA, rxBuf, dataBuf, now);
+            assertFalse(first.handledAsIce());
+            assertEquals(payload1.length, first.dataLength());
+            assertTrue(first.hasMoreData(), "Second coalesced TURN-TCP frame must be queued for pollRecv");
+            dataBuf.flip();
+            byte[] got1 = new byte[first.dataLength()];
+            dataBuf.get(got1);
+            assertArrayEquals(payload1, got1);
+
+            dataBuf.clear();
+            PendingPacket second = agentA.pollRecv(streamA, dataBuf);
+            assertNotNull(second, "pollRecv must return second coalesced TURN-TCP payload");
+            assertEquals(compA, second.componentId());
+            assertEquals(payload2.length, second.length());
+            dataBuf.flip();
+            byte[] got2 = new byte[second.length()];
+            dataBuf.get(got2);
+            assertArrayEquals(payload2, got2);
+
+            dataBuf.clear();
+            assertNull(agentA.pollRecv(streamA, dataBuf), "No extra payloads should remain queued");
+        }
+    }
+
+    @Test
+    void simultaneousTurnAllocationsPreserveBothRelayedCandidates() throws Exception {
+        InetSocketAddress turnAddr1 = addr("203.0.113.31", 3478);
+        InetSocketAddress turnAddr2 = addr("203.0.113.32", 3478);
+        InetSocketAddress relayAddr1 = addr("203.0.113.31", 52001);
+        InetSocketAddress relayAddr2 = addr("203.0.113.32", 52002);
+        InetSocketAddress clientSock1 = addr("192.0.2.31", 42001);
+        InetSocketAddress clientSock2 = addr("192.0.2.31", 42002);
+
+        MiniTurnServer turn1 = new MiniTurnServer(turnAddr1, relayAddr1, "realm1", "alice", "pass1");
+        MiniTurnServer turn2 = new MiniTurnServer(turnAddr2, relayAddr2, "realm2", "bob", "pass2");
+
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int stream = agent.addStream();
+            int comp = agent.addComponent(stream);
+            agent.setLocalCredentials(stream, IceCredentials.random());
+
+            TurnServer cfg1 = TurnServer.builder(
+                    TransportType.UDP, clientSock1, turnAddr1, "alice", "pass1").build();
+            TurnServer cfg2 = TurnServer.builder(
+                    TransportType.UDP, clientSock2, turnAddr2, "bob", "pass2").build();
+            agent.gatherCandidates(stream, comp,
+                    Collections.emptyList(), Collections.emptyList(), List.of(cfg1, cfg2));
+
+            long now = 0L;
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            List<Packet> delayedAllocOk = new ArrayList<>();
+
+            // Phase 1: Complete 401 challenges and hold BOTH Allocate 200 OK responses.
+            for (int i = 0; i < 64 && delayedAllocOk.size() < 2; i++) {
+                drainPoll(agent, now, null);
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    MiniTurnServer server = tx.to().equals(turnAddr1) ? turn1 : turn2;
+                    byte[] reply = server.handleFromClient(tx.from(), raw);
+                    assertNotNull(reply);
+                    int replyType = ((reply[0] & 0xFF) << 8) | (reply[1] & 0xFF);
+                    if (replyType == 0x0103) {
+                        delayedAllocOk.add(new Packet(tx.to(), tx.from(), reply));
+                    } else {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp, TransportType.UDP, tx.to(), tx.from(),
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now += 10 * ONE_MS;
+            }
+            assertEquals(2, delayedAllocOk.size(), "Both TURN servers must have produced Allocate 200 OK");
+
+            // Deliver BOTH Allocate 200 OK responses before calling poll().
+            for (Packet ok : delayedAllocOk) {
+                rxBuf.clear();
+                rxBuf.put(ok.bytes).flip();
+                dataBuf.clear();
+                agent.handleRecv(stream, comp, TransportType.UDP, ok.from, ok.to, rxBuf, dataBuf, now);
+            }
+
+            Set<InetSocketAddress> relayedAddrs = new HashSet<>();
+            boolean gatheringComplete = false;
+            for (int i = 0; i < 32 && !gatheringComplete; i++) {
+                PollEvent ev = agent.poll(now);
+                if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                    assertEquals(CandidateType.RELAYED, ev.candidate().type());
+                    relayedAddrs.add(ev.candidate().address());
+                } else if (ev.type() == PollEventType.GATHERING_COMPLETE) {
+                    gatheringComplete = true;
+                } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                    now = ev.waitUntilNanos() > now ? ev.waitUntilNanos() : now + 10 * ONE_MS;
+                }
+            }
+            assertTrue(gatheringComplete, "Gathering must complete after both TURN allocations arrive");
+            assertEquals(Set.of(relayAddr1, relayAddr2), relayedAddrs,
+                    "Both simultaneous TURN relayed candidates must be preserved");
+        }
+    }
+
+    @Test
+    void gracefulCloseDuringInFlightTurnGatheringDeletesAllocationAndClosesCleanly() throws Exception {
+        InetSocketAddress turnServerAddr = addr("203.0.113.40", 3478);
+        InetSocketAddress relayAddr = addr("203.0.113.40", 53001);
+        InetSocketAddress clientTurnSock = addr("192.0.2.40", 43001);
+
+        MiniTurnServer turn = new MiniTurnServer(turnServerAddr, relayAddr, "boson-realm", "alice", "secret123");
+
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int stream = agent.addStream();
+            int comp = agent.addComponent(stream);
+            agent.setLocalCredentials(stream, IceCredentials.random());
+
+            TurnServer turnCfg = TurnServer.builder(
+                    TransportType.UDP, clientTurnSock, turnServerAddr, "alice", "secret123").build();
+            agent.gatherCandidates(stream, comp,
+                    Collections.emptyList(), Collections.emptyList(), List.of(turnCfg));
+
+            long now = 0L;
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            byte[] delayedAllocOk = null;
+
+            // Advance until the authenticated Allocate request has been sent, but hold its 200 OK.
+            for (int i = 0; i < 32 && delayedAllocOk == null; i++) {
+                drainPoll(agent, now, null);
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    assertNotNull(reply);
+                    int replyType = ((reply[0] & 0xFF) << 8) | (reply[1] & 0xFF);
+                    if (replyType == 0x0103) {
+                        delayedAllocOk = reply;
+                    } else {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp, TransportType.UDP, turnServerAddr, clientTurnSock,
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now += 10 * ONE_MS;
+            }
+            assertNotNull(delayedAllocOk, "Authenticated Allocate 200 OK must be ready");
+
+            // Initiate graceful close while Allocate is still outstanding.
+            agent.initiateClose(now);
+            PollEvent beforeReply = agent.poll(now);
+            assertEquals(PollEventType.WAIT_UNTIL, beforeReply.type(),
+                    "Agent must wait for in-flight TURN Allocate instead of closing prematurely");
+
+            // Deliver the Allocate 200 OK after initiateClose(); shutdown must tear down the allocation.
+            rxBuf.clear();
+            rxBuf.put(delayedAllocOk).flip();
+            dataBuf.clear();
+            agent.handleRecv(stream, comp, TransportType.UDP, turnServerAddr, clientTurnSock,
+                    rxBuf, dataBuf, now);
+
+            boolean sawRemoveSocket = false;
+            boolean sawClosed = false;
+            for (int i = 0; i < 64 && !sawClosed; i++) {
+                List<PollEvent> events = new ArrayList<>();
+                long wait = drainPoll(agent, now, events);
+                for (PollEvent ev : events) {
+                    assertFalse(ev.type() == PollEventType.GATHERED_CANDIDATE,
+                            "Closing agent must not emit GATHERED_CANDIDATE");
+                    assertFalse(ev.type() == PollEventType.GATHERING_COMPLETE,
+                            "Closing agent must not emit GATHERING_COMPLETE");
+                    if (ev.type() == PollEventType.REMOVE_SOCKET) {
+                        sawRemoveSocket = true;
+                        assertEquals(clientTurnSock, ev.from());
+                    } else if (ev.type() == PollEventType.CLOSED) {
+                        sawClosed = true;
+                    }
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    if (reply != null) {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp, TransportType.UDP, turnServerAddr, tx.from(),
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now = wait > now ? wait : now + 10 * ONE_MS;
+            }
+            assertTrue(turn.deleted, "TURN allocation created during shutdown must be deleted (Lifetime=0)");
+            assertTrue(sawRemoveSocket, "Agent must emit REMOVE_SOCKET after deleting in-flight allocation");
+            assertTrue(sawClosed, "Agent must reach CLOSED cleanly");
+        }
+    }
+
     private static long drainPoll(IceAgent agent, long now, List<PollEvent> collector) {
         for (int i = 0; i < 64; i++) {
             PollEvent ev = agent.poll(now);
@@ -428,9 +838,14 @@ class TurnRelayTest {
         }
 
         byte[] handleFromPeer(InetSocketAddress peerAddr, byte[] payload) throws Exception {
+            return handleFromPeer(peerAddr, payload, false);
+        }
+
+        byte[] handleFromPeer(InetSocketAddress peerAddr, byte[] payload, boolean tcp) throws Exception {
             Integer ch = peerToChannel.get(peerAddr);
             if (ch != null) {
-                ByteBuffer bb = ByteBuffer.allocate(4 + payload.length);
+                int pad = tcp ? (4 - (payload.length % 4)) % 4 : 0;
+                ByteBuffer bb = ByteBuffer.allocate(4 + payload.length + pad);
                 bb.putShort((short) ch.intValue());
                 bb.putShort((short) payload.length);
                 bb.put(payload);

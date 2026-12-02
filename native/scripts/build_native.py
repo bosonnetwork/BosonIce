@@ -249,9 +249,9 @@ def stage_install(target, install, test_natives):
 
 def update_lock():
     work = ROOT / '.build/lock-refresh'
-    driver = toolchains.prepare_driver(work, ROOT / 'native/Cargo.lock')
     env = config.clean_environment()
     env['CARGO_HOME'] = os.environ.get('CARGO_HOME', str(Path.home() / '.cargo'))
+    driver = toolchains.prepare_driver(work, ROOT / 'native/Cargo.lock', env=env)
     execute('cargo', 'generate-lockfile', '--manifest-path', str(driver / 'Cargo.toml'), env=env)
     shutil.copyfile(driver / 'Cargo.lock', ROOT / 'native/Cargo.lock')
     buildlog.done('updated native/Cargo.lock')
@@ -262,9 +262,10 @@ def update_notices():
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    driver = toolchains.prepare_driver(work, ROOT / 'native/Cargo.lock')
     env = config.clean_environment()
     env['CARGO_HOME'] = os.environ.get('CARGO_HOME', str(Path.home() / '.cargo'))
+    driver = toolchains.prepare_driver(work, ROOT / 'native/Cargo.lock', env=env)
+    execute('cargo', 'fetch', '--locked', '--manifest-path', str(driver / 'Cargo.toml'), env=env)
     cargo_home = Path(env['CARGO_HOME'])
     merged = {}
     for target, spec in sorted(TARGETS.items()):

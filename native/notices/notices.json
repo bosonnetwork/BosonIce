@@ -1,439 +1,417 @@
 {
-  "schema": 1,
-  "crates": [
+  "cargo_lock_sha256": "71ce09811127cd40fc5417c3216451d1f7c78d16ba4136c1be76c567e0c426b3",
+  "packages": [
     {
-      "name": "base64",
-      "version": "0.22.1",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "base64-0.22.1/LICENSE-APACHE",
+        "base64-0.22.1/LICENSE-MIT"
+      ],
+      "package": "base64",
+      "version": "0.22.1"
     },
     {
-      "name": "block-buffer",
-      "version": "0.12.1",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "block-buffer-0.12.1/LICENSE-APACHE",
+        "block-buffer-0.12.1/LICENSE-MIT"
+      ],
+      "package": "block-buffer",
+      "version": "0.12.1"
     },
     {
-      "name": "byteorder",
-      "version": "1.5.1",
-      "files": [
-        "LICENSE-MIT",
-        "UNLICENSE"
-      ]
+      "notices": [
+        "byteorder-1.5.1/COPYING",
+        "byteorder-1.5.1/LICENSE-MIT",
+        "byteorder-1.5.1/UNLICENSE"
+      ],
+      "package": "byteorder",
+      "version": "1.5.1"
     },
     {
-      "name": "cfg-if",
-      "version": "1.0.5",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "cfg-if-1.0.5/LICENSE-APACHE",
+        "cfg-if-1.0.5/LICENSE-MIT"
+      ],
+      "package": "cfg-if",
+      "version": "1.0.5"
     },
     {
-      "name": "chacha20",
-      "version": "0.10.2",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "chacha20-0.10.2/LICENSE-APACHE",
+        "chacha20-0.10.2/LICENSE-MIT"
+      ],
+      "package": "chacha20",
+      "version": "0.10.2"
     },
     {
-      "name": "cmov",
-      "version": "0.5.4",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "cmov-0.5.4/LICENSE-APACHE",
+        "cmov-0.5.4/LICENSE-MIT"
+      ],
+      "package": "cmov",
+      "version": "0.5.4"
     },
     {
-      "name": "cpufeatures",
-      "version": "0.3.1",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "cpufeatures-0.3.1/LICENSE-APACHE",
+        "cpufeatures-0.3.1/LICENSE-MIT"
+      ],
+      "package": "cpufeatures",
+      "version": "0.3.1"
     },
     {
-      "name": "crc",
-      "version": "3.4.0",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "crc-3.4.0/LICENSE-APACHE",
+        "crc-3.4.0/LICENSE-MIT"
+      ],
+      "package": "crc",
+      "version": "3.4.0"
     },
     {
-      "name": "crc-catalog",
-      "version": "2.5.0",
-      "files": []
+      "notices": [
+        "crc-catalog-2.5.0/LICENSES/Apache-2.0.txt",
+        "crc-catalog-2.5.0/LICENSES/MIT.txt"
+      ],
+      "package": "crc-catalog",
+      "version": "2.5.0"
     },
     {
-      "name": "crypto-common",
-      "version": "0.2.2",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "crypto-common-0.2.2/LICENSE-APACHE",
+        "crypto-common-0.2.2/LICENSE-MIT"
+      ],
+      "package": "crypto-common",
+      "version": "0.2.2"
     },
     {
-      "name": "ctutils",
-      "version": "0.4.8",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "ctutils-0.4.8/LICENSE-APACHE",
+        "ctutils-0.4.8/LICENSE-MIT"
+      ],
+      "package": "ctutils",
+      "version": "0.4.8"
     },
     {
-      "name": "digest",
-      "version": "0.11.3",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "digest-0.11.3/LICENSE-APACHE",
+        "digest-0.11.3/LICENSE-MIT"
+      ],
+      "package": "digest",
+      "version": "0.11.3"
     },
     {
-      "name": "getrandom",
-      "version": "0.3.4",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "getrandom-0.3.4/LICENSE-APACHE",
+        "getrandom-0.3.4/LICENSE-MIT"
+      ],
+      "package": "getrandom",
+      "version": "0.3.4"
     },
     {
-      "name": "getrandom",
-      "version": "0.4.3",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "getrandom-0.4.3/LICENSE-APACHE",
+        "getrandom-0.4.3/LICENSE-MIT"
+      ],
+      "package": "getrandom",
+      "version": "0.4.3"
     },
     {
-      "name": "hashbrown",
-      "version": "0.16.1",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "hashbrown-0.16.1/LICENSE-APACHE",
+        "hashbrown-0.16.1/LICENSE-MIT"
+      ],
+      "package": "hashbrown",
+      "version": "0.16.1"
     },
     {
-      "name": "hmac",
-      "version": "0.13.0",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "hmac-0.13.0/LICENSE-APACHE",
+        "hmac-0.13.0/LICENSE-MIT"
+      ],
+      "package": "hmac",
+      "version": "0.13.0"
     },
     {
-      "name": "hybrid-array",
-      "version": "0.4.15",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "hybrid-array-0.4.15/LICENSE-APACHE",
+        "hybrid-array-0.4.15/LICENSE-MIT"
+      ],
+      "package": "hybrid-array",
+      "version": "0.4.15"
     },
     {
-      "name": "libc",
-      "version": "0.2.191",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "libc-0.2.191/LICENSE-APACHE",
+        "libc-0.2.191/LICENSE-MIT"
+      ],
+      "package": "libc",
+      "version": "0.2.191"
     },
     {
-      "name": "md-5",
-      "version": "0.11.0",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "md-5-0.11.0/LICENSE-APACHE",
+        "md-5-0.11.0/LICENSE-MIT"
+      ],
+      "package": "md-5",
+      "version": "0.11.0"
     },
     {
-      "name": "memchr",
-      "version": "2.8.3",
-      "files": [
-        "LICENSE-MIT",
-        "UNLICENSE"
-      ]
+      "notices": [
+        "memchr-2.8.3/COPYING",
+        "memchr-2.8.3/LICENSE-MIT",
+        "memchr-2.8.3/UNLICENSE"
+      ],
+      "package": "memchr",
+      "version": "2.8.3"
     },
     {
-      "name": "nom",
-      "version": "8.0.0",
-      "files": [
-        "LICENSE"
-      ]
+      "notices": [
+        "nom-8.0.0/LICENSE"
+      ],
+      "package": "nom",
+      "version": "8.0.0"
     },
     {
-      "name": "pin-project-lite",
-      "version": "0.2.18",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "pin-project-lite-0.2.18/LICENSE-APACHE",
+        "pin-project-lite-0.2.18/LICENSE-MIT"
+      ],
+      "package": "pin-project-lite",
+      "version": "0.2.18"
     },
     {
-      "name": "ppv-lite86",
-      "version": "0.2.21",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "ppv-lite86-0.2.21/LICENSE-APACHE",
+        "ppv-lite86-0.2.21/LICENSE-MIT"
+      ],
+      "package": "ppv-lite86",
+      "version": "0.2.21"
     },
     {
-      "name": "proc-macro2",
-      "version": "1.0.107",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "proc-macro2-1.0.107/LICENSE-APACHE",
+        "proc-macro2-1.0.107/LICENSE-MIT"
+      ],
+      "package": "proc-macro2",
+      "version": "1.0.107"
     },
     {
-      "name": "quote",
-      "version": "1.0.47",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "quote-1.0.47/LICENSE-APACHE",
+        "quote-1.0.47/LICENSE-MIT"
+      ],
+      "package": "quote",
+      "version": "1.0.47"
     },
     {
-      "name": "r-efi",
-      "version": "5.3.0",
-      "files": []
+      "notices": [
+        "rand-0.10.4/COPYRIGHT",
+        "rand-0.10.4/LICENSE-APACHE",
+        "rand-0.10.4/LICENSE-MIT"
+      ],
+      "package": "rand",
+      "version": "0.10.4"
     },
     {
-      "name": "r-efi",
-      "version": "6.0.0",
-      "files": []
+      "notices": [
+        "rand-0.9.5/COPYRIGHT",
+        "rand-0.9.5/LICENSE-APACHE",
+        "rand-0.9.5/LICENSE-MIT"
+      ],
+      "package": "rand",
+      "version": "0.9.5"
     },
     {
-      "name": "rand",
-      "version": "0.10.4",
-      "files": [
-        "COPYRIGHT",
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "rand_chacha-0.9.0/COPYRIGHT",
+        "rand_chacha-0.9.0/LICENSE-APACHE",
+        "rand_chacha-0.9.0/LICENSE-MIT"
+      ],
+      "package": "rand_chacha",
+      "version": "0.9.0"
     },
     {
-      "name": "rand",
-      "version": "0.9.5",
-      "files": [
-        "COPYRIGHT",
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "rand_core-0.10.1/COPYRIGHT",
+        "rand_core-0.10.1/LICENSE-APACHE",
+        "rand_core-0.10.1/LICENSE-MIT"
+      ],
+      "package": "rand_core",
+      "version": "0.10.1"
     },
     {
-      "name": "rand_chacha",
-      "version": "0.9.0",
-      "files": [
-        "COPYRIGHT",
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "rand_core-0.9.5/COPYRIGHT",
+        "rand_core-0.9.5/LICENSE-APACHE",
+        "rand_core-0.9.5/LICENSE-MIT"
+      ],
+      "package": "rand_core",
+      "version": "0.9.5"
     },
     {
-      "name": "rand_core",
-      "version": "0.10.1",
-      "files": [
-        "COPYRIGHT",
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [],
+      "package": "rice-proto",
+      "version": "0.4.3"
     },
     {
-      "name": "rand_core",
-      "version": "0.9.5",
-      "files": [
-        "COPYRIGHT",
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [],
+      "package": "rice-stun-types",
+      "version": "0.4.3"
     },
     {
-      "name": "rice-proto",
-      "version": "0.4.3",
-      "files": []
+      "notices": [
+        "sans-io-time-0.2.0/LICENSE"
+      ],
+      "package": "sans-io-time",
+      "version": "0.2.0"
     },
     {
-      "name": "rice-stun-types",
-      "version": "0.4.3",
-      "files": []
+      "notices": [
+        "sha1-0.11.0/LICENSE-APACHE",
+        "sha1-0.11.0/LICENSE-MIT"
+      ],
+      "package": "sha1",
+      "version": "0.11.0"
     },
     {
-      "name": "sans-io-time",
-      "version": "0.2.0",
-      "files": [
-        "LICENSE"
-      ]
+      "notices": [
+        "sha2-0.11.3/LICENSE-APACHE",
+        "sha2-0.11.3/LICENSE-MIT"
+      ],
+      "package": "sha2",
+      "version": "0.11.3"
     },
     {
-      "name": "sha1",
-      "version": "0.11.0",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "siphasher-1.0.4/COPYING",
+        "siphasher-1.0.4/LICENSE-APACHE",
+        "siphasher-1.0.4/LICENSE-MIT"
+      ],
+      "package": "siphasher",
+      "version": "1.0.4"
     },
     {
-      "name": "sha2",
-      "version": "0.11.3",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "smallvec-1.16.6/LICENSE-APACHE",
+        "smallvec-1.16.6/LICENSE-MIT"
+      ],
+      "package": "smallvec",
+      "version": "1.16.6"
     },
     {
-      "name": "siphasher",
-      "version": "1.0.4",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [],
+      "package": "stun-proto",
+      "version": "2.0.1"
     },
     {
-      "name": "smallvec",
-      "version": "1.16.6",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [],
+      "package": "stun-types",
+      "version": "2.0.5"
     },
     {
-      "name": "stun-proto",
-      "version": "2.0.1",
-      "files": []
+      "notices": [
+        "subtle-2.6.1/LICENSE"
+      ],
+      "package": "subtle",
+      "version": "2.6.1"
     },
     {
-      "name": "stun-types",
-      "version": "2.0.5",
-      "files": []
+      "notices": [
+        "syn-2.0.119/LICENSE-APACHE",
+        "syn-2.0.119/LICENSE-MIT"
+      ],
+      "package": "syn",
+      "version": "2.0.119"
     },
     {
-      "name": "subtle",
-      "version": "2.6.1",
-      "files": [
-        "LICENSE"
-      ]
+      "notices": [
+        "syn-3.0.10/LICENSE-APACHE",
+        "syn-3.0.10/LICENSE-MIT"
+      ],
+      "package": "syn",
+      "version": "3.0.10"
     },
     {
-      "name": "syn",
-      "version": "2.0.119",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "thiserror-2.0.21/LICENSE-APACHE",
+        "thiserror-2.0.21/LICENSE-MIT"
+      ],
+      "package": "thiserror",
+      "version": "2.0.21"
     },
     {
-      "name": "syn",
-      "version": "3.0.10",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "thiserror-impl-2.0.21/LICENSE-APACHE",
+        "thiserror-impl-2.0.21/LICENSE-MIT"
+      ],
+      "package": "thiserror-impl",
+      "version": "2.0.21"
     },
     {
-      "name": "thiserror",
-      "version": "2.0.21",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "tracing-0.1.44/LICENSE"
+      ],
+      "package": "tracing",
+      "version": "0.1.44"
     },
     {
-      "name": "thiserror-impl",
-      "version": "2.0.21",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "tracing-attributes-0.1.31/LICENSE"
+      ],
+      "package": "tracing-attributes",
+      "version": "0.1.31"
     },
     {
-      "name": "tracing",
-      "version": "0.1.44",
-      "files": [
-        "LICENSE"
-      ]
+      "notices": [
+        "tracing-core-0.1.36/LICENSE"
+      ],
+      "package": "tracing-core",
+      "version": "0.1.36"
     },
     {
-      "name": "tracing-attributes",
-      "version": "0.1.31",
-      "files": [
-        "LICENSE"
-      ]
+      "notices": [],
+      "package": "turn-client-proto",
+      "version": "0.7.1"
     },
     {
-      "name": "tracing-core",
-      "version": "0.1.36",
-      "files": [
-        "LICENSE"
-      ]
+      "notices": [],
+      "package": "turn-types",
+      "version": "0.7.3"
     },
     {
-      "name": "turn-client-proto",
-      "version": "0.7.1",
-      "files": []
+      "notices": [
+        "typenum-1.20.1/LICENSE",
+        "typenum-1.20.1/LICENSE-APACHE",
+        "typenum-1.20.1/LICENSE-MIT"
+      ],
+      "package": "typenum",
+      "version": "1.20.1"
     },
     {
-      "name": "turn-types",
-      "version": "0.7.3",
-      "files": []
+      "notices": [
+        "unicode-ident-1.0.27/LICENSE-APACHE",
+        "unicode-ident-1.0.27/LICENSE-MIT",
+        "unicode-ident-1.0.27/LICENSE-UNICODE"
+      ],
+      "package": "unicode-ident",
+      "version": "1.0.27"
     },
     {
-      "name": "typenum",
-      "version": "1.20.1",
-      "files": [
-        "LICENSE",
-        "LICENSE-APACHE",
-        "LICENSE-MIT"
-      ]
-    },
-    {
-      "name": "unicode-ident",
-      "version": "1.0.27",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-MIT",
-        "LICENSE-UNICODE"
-      ]
-    },
-    {
-      "name": "wasip2",
-      "version": "1.0.4+wasi-0.2.12",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-Apache-2.0_WITH_LLVM-exception",
-        "LICENSE-MIT"
-      ]
-    },
-    {
-      "name": "wit-bindgen",
-      "version": "0.57.1",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-Apache-2.0_WITH_LLVM-exception",
-        "LICENSE-MIT"
-      ]
-    },
-    {
-      "name": "zerocopy",
-      "version": "0.8.66",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-BSD",
-        "LICENSE-MIT"
-      ]
-    },
-    {
-      "name": "zerocopy-derive",
-      "version": "0.8.66",
-      "files": [
-        "LICENSE-APACHE",
-        "LICENSE-BSD",
-        "LICENSE-MIT"
-      ]
+      "notices": [
+        "zerocopy-0.8.66/LICENSE-APACHE",
+        "zerocopy-0.8.66/LICENSE-BSD",
+        "zerocopy-0.8.66/LICENSE-MIT"
+      ],
+      "package": "zerocopy",
+      "version": "0.8.66"
     }
+  ],
+  "schema": 1,
+  "targets": [
+    "android-arm64",
+    "linux-amd64",
+    "linux-arm64",
+    "macos-arm64",
+    "windows-amd64",
+    "windows-arm64"
   ]
 }

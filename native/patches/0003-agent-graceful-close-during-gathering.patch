@@ -1,0 +1,456 @@
+diff --git a/src/agent.rs b/src/agent.rs
+index 7732f56..b3e741b 100644
+--- a/src/agent.rs
++++ b/src/agent.rs
+@@ -314,6 +314,13 @@ impl Agent {
+     pub fn close(&mut self, now: Instant) {
+         info!("closing agent");
+         self.checklistset.close(now);
++        for stream in self.streams.iter_mut() {
++            let checklist_id = stream.checklist_id;
++            for client in stream.close_gatherers() {
++                self.checklistset
++                    .delete_turn_client(checklist_id, client, now);
++            }
++        }
+     }
+ 
+     /// The controlling state of this ICE agent.  This value may change throughout the ICE
+@@ -400,52 +407,92 @@ impl Agent {
+     )]
+     pub fn poll(&mut self, now: Instant) -> AgentPoll {
+         let mut lowest_wait = None;
++        let closing = self.checklistset.is_closed();
+ 
+         for stream in self.streams.iter_mut() {
+             let stream_id = stream.id();
+-            match stream.poll_gather(now) {
+-                GatherPoll::AllocateSocket {
+-                    component_id,
+-                    transport,
+-                    local_addr,
+-                    remote_addr,
+-                } => {
+-                    return AgentPoll::AllocateSocket(AgentSocket {
+-                        stream_id,
++            let checklist_id = stream.checklist_id;
++            loop {
++                match stream.poll_gather(now) {
++                    GatherPoll::AllocateSocket {
+                         component_id,
+                         transport,
+-                        from: local_addr,
+-                        to: remote_addr,
+-                    });
+-                }
+-                GatherPoll::WaitUntil(earliest_wait) => {
+-                    if let Some(check_wait) = lowest_wait {
+-                        if earliest_wait < check_wait {
+-                            lowest_wait = Some(earliest_wait);
++                        local_addr,
++                        remote_addr,
++                    } => {
++                        if closing {
++                            continue;
+                         }
+-                    } else {
+-                        lowest_wait = Some(earliest_wait);
++                        return AgentPoll::AllocateSocket(AgentSocket {
++                            stream_id,
++                            component_id,
++                            transport,
++                            from: local_addr,
++                            to: remote_addr,
++                        });
+                     }
+-                }
+-                GatherPoll::NewCandidate(candidate) => {
+-                    return AgentPoll::GatheredCandidate(AgentGatheredCandidate {
+-                        stream_id,
+-                        gathered: candidate,
+-                    });
+-                }
+-                GatherPoll::Complete(component_id) => {
+-                    return AgentPoll::GatheringComplete(AgentGatheringComplete {
+-                        stream_id,
++                    GatherPoll::RemoveSocket {
+                         component_id,
+-                    });
++                        transport,
++                        local_addr,
++                        remote_addr,
++                    } => {
++                        return AgentPoll::RemoveSocket(AgentSocket {
++                            stream_id,
++                            component_id,
++                            transport,
++                            from: local_addr,
++                            to: remote_addr,
++                        });
++                    }
++                    GatherPoll::WaitUntil(earliest_wait) => {
++                        if let Some(check_wait) = lowest_wait {
++                            if earliest_wait < check_wait {
++                                lowest_wait = Some(earliest_wait);
++                            }
++                        } else {
++                            lowest_wait = Some(earliest_wait);
++                        }
++                        break;
++                    }
++                    GatherPoll::NewCandidate(candidate) => {
++                        if closing {
++                            if let Some(turn_client) = candidate.turn_agent {
++                                self.checklistset.delete_turn_client(
++                                    checklist_id,
++                                    *turn_client,
++                                    now,
++                                );
++                            }
++                            continue;
++                        }
++                        return AgentPoll::GatheredCandidate(AgentGatheredCandidate {
++                            stream_id,
++                            gathered: candidate,
++                        });
++                    }
++                    GatherPoll::Complete(component_id) => {
++                        if closing {
++                            continue;
++                        }
++                        return AgentPoll::GatheringComplete(AgentGatheringComplete {
++                            stream_id,
++                            component_id,
++                        });
++                    }
++                    GatherPoll::Finished => break,
+                 }
+-                GatherPoll::Finished => (),
+             }
+         }
+ 
+         loop {
+             match self.checklistset.poll(now) {
+-                CheckListSetPollRet::Closed => return AgentPoll::Closed,
++                CheckListSetPollRet::Closed => {
++                    if let Some(wait) = lowest_wait {
++                        return AgentPoll::WaitUntil(wait);
++                    }
++                    return AgentPoll::Closed;
++                }
+                 CheckListSetPollRet::Completed => continue,
+                 CheckListSetPollRet::WaitUntil(earliest_wait) => {
+                     if let Some(check_wait) = lowest_wait {
+diff --git a/src/component.rs b/src/component.rs
+index 6ea8ce0..5769962 100644
+--- a/src/component.rs
++++ b/src/component.rs
+@@ -161,6 +161,9 @@ impl<'a> ComponentMut<'a> {
+         stun_servers: &[(TransportType, SocketAddr)],
+         turn_servers: &[(SocketAddr, &TurnConfig)],
+     ) -> Result<(), AgentError> {
++        if self.agent.checklistset.is_closed() {
++            return Err(AgentError::ConnectionClosed);
++        }
+         let rto = self.agent.rto.clone();
+         let stream = self.agent.mut_stream_state(self.stream_id).unwrap();
+         let component = stream.mut_component_state(self.component_id).unwrap();
+diff --git a/src/conncheck.rs b/src/conncheck.rs
+index 4daadb1..37d20e1 100644
+--- a/src/conncheck.rs
++++ b/src/conncheck.rs
+@@ -4202,6 +4202,27 @@ impl ConnCheckListSet {
+         }
+         self.closed = true;
+     }
++
++    pub(crate) fn is_closed(&self) -> bool {
++        self.closed
++    }
++
++    pub(crate) fn delete_turn_client(
++        &mut self,
++        checklist_id: usize,
++        mut client: TurnClient,
++        now: Instant,
++    ) {
++        let Some(checklist) = self.mut_list(checklist_id) else {
++            return;
++        };
++        let _ = client.delete(now);
++        checklist.pending_delete_turn_clients.push(CheckTurnClient {
++            id: StunAgentId::generate(),
++            client,
++            local_tcp_sockets: Default::default(),
++        });
++    }
+ }
+ 
+ /// Return values for polling a set of checklists.
+diff --git a/src/gathering.rs b/src/gathering.rs
+index cf2cb22..319b2aa 100644
+--- a/src/gathering.rs
++++ b/src/gathering.rs
+@@ -87,6 +87,7 @@ struct Request {
+     other_preference: u32,
+     component_id: usize,
+     completed: bool,
++    sent: bool,
+ }
+ 
+ #[derive(Debug)]
+@@ -131,6 +132,7 @@ impl PendingRequest {
+                     other_preference: self.other_preference,
+                     component_id: self.component_id,
+                     completed: false,
++                    sent: false,
+                 }
+             }
+             Method::Turn(config) => {
+@@ -188,6 +190,7 @@ impl PendingRequest {
+                     other_preference: self.other_preference,
+                     component_id: self.component_id,
+                     completed: false,
++                    sent: false,
+                 }
+             }
+         }
+@@ -211,8 +214,10 @@ pub struct StunGatherer {
+     pending_transmits: VecDeque<Transmit<Data<'static>>>,
+     pending_requests: VecDeque<PendingRequest>,
+     pending_tcp: VecDeque<PendingTcp>,
++    pending_remove_sockets: VecDeque<(TransportType, SocketAddr, SocketAddr)>,
+     tcp_buffers: VecDeque<GatherTcpBuffer>,
+     completed: bool,
++    closing: bool,
+     rto: Option<RequestRto>,
+ }
+ 
+@@ -243,6 +248,13 @@ pub(crate) enum GatherPoll {
+         local_addr: SocketAddr,
+         remote_addr: SocketAddr,
+     },
++    /// A socket allocated during gathering is no longer needed
++    RemoveSocket {
++        component_id: usize,
++        transport: TransportType,
++        local_addr: SocketAddr,
++        remote_addr: SocketAddr,
++    },
+     /// Wait until the specified Instant passes
+     WaitUntil(Instant),
+     /// A new local candidate was discovered
+@@ -391,12 +403,67 @@ impl StunGatherer {
+             pending_transmits: Default::default(),
+             pending_requests,
+             pending_tcp: Default::default(),
++            pending_remove_sockets: Default::default(),
+             tcp_buffers: Default::default(),
+             completed: false,
++            closing: false,
+             rto: None,
+         }
+     }
+ 
++    pub(crate) fn close(&mut self) -> Vec<TurnClient> {
++        self.closing = true;
++        let mut turn_clients = Vec::new();
++        for pending in self.pending_candidates.drain(..) {
++            if let Some(client) = pending.turn_agent {
++                turn_clients.push(*client);
++            }
++        }
++        self.pending_transmits.clear();
++        self.pending_requests.clear();
++        self.pending_tcp.clear();
++        let mut idx = 0;
++        while idx < self.requests.len() {
++            if self.requests[idx].completed {
++                idx += 1;
++                continue;
++            }
++            match &self.requests[idx].agent {
++                StunOrTurnClient::Stun(_) => {
++                    let request = self.requests.remove(idx);
++                    if request.protocol.transport() == TransportType::Tcp {
++                        self.pending_remove_sockets.push_back((
++                            TransportType::Tcp,
++                            request.base_addr,
++                            request.server,
++                        ));
++                    }
++                }
++                StunOrTurnClient::Turn(client) => {
++                    if !self.requests[idx].sent {
++                        let request = self.requests.remove(idx);
++                        if request.protocol.transport() == TransportType::Tcp {
++                            self.pending_remove_sockets.push_back((
++                                TransportType::Tcp,
++                                request.base_addr,
++                                request.server,
++                            ));
++                        }
++                    } else if client.relayed_addresses().next().is_some() {
++                        let request = self.requests.remove(idx);
++                        let StunOrTurnClient::Turn(client) = request.agent else {
++                            unreachable!();
++                        };
++                        turn_clients.push(*client);
++                    } else {
++                        idx += 1;
++                    }
++                }
++            }
++        }
++        turn_clients
++    }
++
+     pub(crate) fn set_request_retransmits(&mut self, rto: RequestRto) {
+         for request in self.pending_requests.iter_mut() {
+             match request.method {
+@@ -418,6 +485,15 @@ impl StunGatherer {
+     /// or [`GatherPoll::Complete`] is returned.
+     #[tracing::instrument(name = "gatherer_poll", level = "trace", ret, skip(self))]
+     pub(crate) fn poll(&mut self, now: Instant) -> GatherPoll {
++        if let Some((transport, local_addr, remote_addr)) = self.pending_remove_sockets.pop_front()
++        {
++            return GatherPoll::RemoveSocket {
++                component_id: self.component_id,
++                transport,
++                local_addr,
++                remote_addr,
++            };
++        }
+         let mut lowest_wait = None;
+ 
+         let rto = self.rto.clone();
+@@ -558,6 +634,7 @@ impl StunGatherer {
+                 other_preference: pending_request.other_preference,
+                 component_id: pending_request.component_id,
+                 completed: false,
++                sent: false,
+                 agent,
+             });
+         }
+@@ -608,7 +685,18 @@ impl StunGatherer {
+                                     "failed to create allocation on server {} for family {family}",
+                                     request.server
+                                 );
+-                                request.completed = true;
++                                if !request.completed {
++                                    request.completed = true;
++                                    if self.closing
++                                        && request.protocol.transport() == TransportType::Tcp
++                                    {
++                                        self.pending_remove_sockets.push_back((
++                                            TransportType::Tcp,
++                                            request.base_addr,
++                                            request.server,
++                                        ));
++                                    }
++                                }
+                             }
+                             TurnEvent::AllocationCreated(transport, relayed_address) => {
+                                 request.completed = true;
+@@ -669,7 +757,18 @@ impl StunGatherer {
+                     }
+                     match client.poll(now) {
+                         TurnPollRet::Closed => {
+-                            request.completed = true;
++                            if !request.completed {
++                                request.completed = true;
++                                if self.closing
++                                    && request.protocol.transport() == TransportType::Tcp
++                                {
++                                    self.pending_remove_sockets.push_back((
++                                        TransportType::Tcp,
++                                        request.base_addr,
++                                        request.server,
++                                    ));
++                                }
++                            }
+                         }
+                         TurnPollRet::WaitUntil(new_time) => {
+                             if let Some(time) = lowest_wait {
+@@ -704,9 +803,19 @@ impl StunGatherer {
+                 turn_agent: Some(client),
+             });
+         }
++        if let Some((transport, local_addr, remote_addr)) = self.pending_remove_sockets.pop_front()
++        {
++            return GatherPoll::RemoveSocket {
++                component_id: self.component_id,
++                transport,
++                local_addr,
++                remote_addr,
++            };
++        }
+         if let Some(lowest_wait) = lowest_wait {
+             GatherPoll::WaitUntil(lowest_wait)
+-        } else if self.completed {
++        } else if self.completed || self.closing {
++            self.completed = true;
+             GatherPoll::Finished
+         } else {
+             self.completed = true;
+@@ -795,6 +904,7 @@ impl StunGatherer {
+                 }
+                 StunOrTurnClient::Turn(client) => {
+                     if let Some(transmit) = client.poll_transmit(now) {
++                        request.sent = true;
+                         trace!(
+                             "returning {:?} byte {} transmission from {} -> {}",
+                             transmit.data.len(),
+@@ -1043,6 +1153,13 @@ impl StunGatherer {
+         if transport != TransportType::Tcp {
+             return;
+         };
++        if self.closing {
++            if let Ok(socket_addr) = socket {
++                self.pending_remove_sockets
++                    .push_back((transport, *socket_addr, remote_addr));
++            }
++            return;
++        }
+         trace!("{:?}", self.pending_tcp);
+         let Some(pending_tcp_idx) = self
+             .pending_tcp
+diff --git a/src/stream.rs b/src/stream.rs
+index 0aecade..3bf6b4f 100644
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -640,7 +640,9 @@ impl StreamState {
+                     component.gather_state = GatherProgress::Completed;
+                     return GatherPoll::Complete(component_id);
+                 }
+-                GatherPoll::Finished => (),
++                GatherPoll::Finished => {
++                    component.gather_state = GatherProgress::Completed;
++                }
+                 other => return other,
+             }
+         }
+@@ -673,6 +675,23 @@ impl StreamState {
+         None
+     }
+ 
++    pub(crate) fn close_gatherers(&mut self) -> Vec<crate::turn::TurnClient> {
++        let mut turn_clients = Vec::new();
++        for component in self.components.iter_mut() {
++            let Some(component) = component else {
++                continue;
++            };
++            if component.gather_state != GatherProgress::InProgress {
++                continue;
++            }
++            let Some(gatherer) = component.gatherer.as_mut() else {
++                continue;
++            };
++            turn_clients.extend(gatherer.close());
++        }
++        turn_clients
++    }
++
+     pub(crate) fn set_request_retransmits(&mut self, rto: RequestRto) {
+         for component in self.components.iter_mut() {
+             let Some(component) = component else {

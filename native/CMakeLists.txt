@@ -109,6 +109,19 @@ if(NOT RICE_ARCHIVE)
                             "see native/platforms.json")
     endif()
     find_program(CARGO_EXECUTABLE NAMES cargo REQUIRED)
+    find_program(PYTHON3_EXECUTABLE NAMES python3 REQUIRED)
+
+    file(GLOB boson_rice_patches CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+    execute_process(
+        COMMAND "${PYTHON3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_rice_proto.py"
+                --manifest-dir "${CMAKE_CURRENT_SOURCE_DIR}"
+                --driver-dir "${boson_driver}"
+                --cargo-executable "${CARGO_EXECUTABLE}"
+        RESULT_VARIABLE boson_patch_result)
+    if(NOT boson_patch_result EQUAL 0)
+        message(FATAL_ERROR "Failed to prepare patched rice-proto ${boson_rice_proto_version}")
+    endif()
 
     if(WIN32)
         set(boson_rust_archive "${CMAKE_BINARY_DIR}/rust/${RUST_TARGET}/release/boson_ice_build.lib")

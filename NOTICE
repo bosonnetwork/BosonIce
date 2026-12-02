@@ -1,0 +1,9 @@
+Boson Ice
+Copyright (c) 2026 bosonnetwork.io
+Project-owned implementation source is licensed under the MIT License.
+
+Native libraries statically link rice-proto 0.4.3 (and its transitive Rust
+dependencies including stun-proto 2.0.1 and turn-client-proto 0.7.1),
+originally authored by Matthew Waters and contributors and dual-licensed
+under MIT OR Apache-2.0:
+https://github.com/ystreet/librice

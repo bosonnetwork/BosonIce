@@ -1,0 +1,5 @@
+{
+  "rice_proto": "0.4.3",
+  "stun_proto": "2.0.1",
+  "turn_client_proto": "0.7.1"
+}

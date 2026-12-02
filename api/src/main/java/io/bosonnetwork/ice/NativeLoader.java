@@ -109,7 +109,12 @@ final class NativeLoader {
         }
 
         String expectedRice = expected.getProperty("rice.proto.version");
-        String actualRice = Native.version();
+        String actualRice;
+        try {
+            actualRice = Native.version();
+        } catch (UnsatisfiedLinkError error) {
+            throw incompatible("Native library has no rice-proto version metadata; use matching BosonIce artifacts", error);
+        }
         if (!expectedRice.equals(actualRice)) {
             throw new UnsatisfiedLinkError("Binding requires rice-proto " + expectedRice
                     + ", found " + actualRice);

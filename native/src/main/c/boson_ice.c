@@ -119,29 +119,29 @@ static void jni_cache_free(JNIEnv *env) {
 
 static bool jni_cache_init(JNIEnv *env) {
     memset(&jni, 0, sizeof(jni));
-    if (!cache_global_class(env, "java/lang/String", &jni.cls_string)) return false;
+    if (!cache_global_class(env, "java/lang/String", &jni.cls_string)) goto fail;
     jni.mid_string_bytes_charset = (*env)->GetMethodID(env, jni.cls_string, "<init>", "([BLjava/lang/String;)V");
-    if (!jni.mid_string_bytes_charset) return false;
+    if (!jni.mid_string_bytes_charset) goto fail;
     jni.mid_string_get_bytes_charset = (*env)->GetMethodID(env, jni.cls_string, "getBytes", "(Ljava/lang/String;)[B");
-    if (!jni.mid_string_get_bytes_charset) return false;
+    if (!jni.mid_string_get_bytes_charset) goto fail;
 
     jstring utf8 = (*env)->NewStringUTF(env, "UTF-8");
-    if (!utf8) return false;
+    if (!utf8) goto fail;
     jni.utf8_encoding = (jstring) (*env)->NewGlobalRef(env, utf8);
     (*env)->DeleteLocalRef(env, utf8);
-    if (!jni.utf8_encoding) return false;
+    if (!jni.utf8_encoding) goto fail;
 
-    if (!cache_global_class(env, "java/lang/IllegalArgumentException", &jni.cls_iae)) return false;
-    if (!cache_global_class(env, "java/lang/OutOfMemoryError", &jni.cls_oom)) return false;
-    if (!cache_global_class(env, "java/lang/IllegalStateException", &jni.cls_ise)) return false;
+    if (!cache_global_class(env, "java/lang/IllegalArgumentException", &jni.cls_iae)) goto fail;
+    if (!cache_global_class(env, "java/lang/OutOfMemoryError", &jni.cls_oom)) goto fail;
+    if (!cache_global_class(env, "java/lang/IllegalStateException", &jni.cls_ise)) goto fail;
 
     jclass native_cls = (*env)->FindClass(env, PACKAGE "Native");
-    if (!native_cls) return false;
+    if (!native_cls) goto fail;
     jni.mid_socket_address = (*env)->GetStaticMethodID(env, native_cls, "socketAddress",
                                                        "([BII)Ljava/net/InetSocketAddress;");
     jni.cls_native = jni.mid_socket_address ? (*env)->NewWeakGlobalRef(env, native_cls) : NULL;
     (*env)->DeleteLocalRef(env, native_cls);
-    if (!jni.cls_native) return false;
+    if (!jni.cls_native) goto fail;
 
     bool ok = cache_weak_ctor(env, PACKAGE "IceException", "(II)V", &jni.ice_exception)
         && cache_weak_ctor(env, PACKAGE "IceCredentials",
@@ -166,33 +166,47 @@ static bool jni_cache_init(JNIEnv *env) {
         && cache_weak_ctor(env, PACKAGE "RecvResult", "(ZZI)V", &jni.recv_result)
         && cache_weak_ctor(env, PACKAGE "PendingPacket", "(II)V", &jni.pending_packet);
 
-    if (!ok) {
-        jni_cache_free(env);
-        return false;
-    }
+    if (!ok) goto fail;
     jni.initialized = true;
     return true;
+
+fail:
+    jni_cache_free(env);
+    return false;
+}
+
+static void throw_class_or_find(JNIEnv *env, jclass cached, const char *name, const char *msg) {
+    if ((*env)->ExceptionCheck(env)) return;
+    if (cached) {
+        (*env)->ThrowNew(env, cached, msg);
+        return;
+    }
+    jclass local = (*env)->FindClass(env, name);
+    if (local) {
+        (*env)->ThrowNew(env, local, msg);
+        (*env)->DeleteLocalRef(env, local);
+    }
 }
 
 static jclass lock_weak_class(JNIEnv *env, jweak weak) {
     if (!weak) {
-        (*env)->ThrowNew(env, jni.cls_ise, "BosonIce JNI cache is not initialized");
+        throw_class_or_find(env, jni.cls_ise, "java/lang/IllegalStateException",
+                            "BosonIce JNI cache is not initialized");
         return NULL;
     }
     jclass cls = (jclass) (*env)->NewLocalRef(env, weak);
     if (!cls)
-        (*env)->ThrowNew(env, jni.cls_ise, "BosonIce class loader was unloaded");
+        throw_class_or_find(env, jni.cls_ise, "java/lang/IllegalStateException",
+                            "BosonIce class loader was unloaded");
     return cls;
 }
 
 static void throw_iae(JNIEnv *env, const char *msg) {
-    if (!(*env)->ExceptionCheck(env))
-        (*env)->ThrowNew(env, jni.cls_iae, msg);
+    throw_class_or_find(env, jni.cls_iae, "java/lang/IllegalArgumentException", msg);
 }
 
 static void throw_oom(JNIEnv *env, const char *msg) {
-    if (!(*env)->ExceptionCheck(env))
-        (*env)->ThrowNew(env, jni.cls_oom, msg);
+    throw_class_or_find(env, jni.cls_oom, "java/lang/OutOfMemoryError", msg);
 }
 
 static void throw_ice(JNIEnv *env, int32_t code, jint required_capacity) {
@@ -459,14 +473,23 @@ static bool direct_slice(JNIEnv *env, jobject buffer, jint pos, jint len,
         throw_iae(env, "Direct ByteBuffer must not be null");
         return false;
     }
-    void *base = (*env)->GetDirectBufferAddress(env, buffer);
     jlong cap = (*env)->GetDirectBufferCapacity(env, buffer);
-    if (!base || cap < 0) {
+    if (cap < 0) {
         throw_iae(env, "ByteBuffer must be direct");
         return false;
     }
     if ((uint64_t) pos + (uint64_t) len > (uint64_t) cap) {
         throw_iae(env, "ByteBuffer slice exceeds capacity");
+        return false;
+    }
+    if (len == 0) {
+        *ptr_out = NULL;
+        *len_out = 0;
+        return true;
+    }
+    void *base = (*env)->GetDirectBufferAddress(env, buffer);
+    if (!base) {
+        throw_iae(env, "ByteBuffer must be direct");
         return false;
     }
     *ptr_out = ((uint8_t *) base) + pos;
@@ -801,10 +824,17 @@ static bool unpack_sockets(JNIEnv *env, jintArray transports, jobjectArray addrs
         throw_oom(env, "Out of native memory");
         return false;
     }
+    bool ok = true;
     (*env)->GetIntArrayRegion(env, transports, 0, n, t_vals);
-    (*env)->GetIntArrayRegion(env, ports, 0, n, p_vals);
-    (*env)->GetIntArrayRegion(env, scopes, 0, n, s_vals);
-    bool ok = !(*env)->ExceptionCheck(env);
+    if ((*env)->ExceptionCheck(env)) ok = false;
+    if (ok) {
+        (*env)->GetIntArrayRegion(env, ports, 0, n, p_vals);
+        if ((*env)->ExceptionCheck(env)) ok = false;
+    }
+    if (ok) {
+        (*env)->GetIntArrayRegion(env, scopes, 0, n, s_vals);
+        if ((*env)->ExceptionCheck(env)) ok = false;
+    }
     for (jsize i = 0; ok && i < n; i++) {
         if (t_vals[i] < 0 || t_vals[i] > 1) {
             throw_iae(env, "Invalid transport value");
@@ -812,6 +842,11 @@ static bool unpack_sockets(JNIEnv *env, jintArray transports, jobjectArray addrs
             break;
         }
         jbyteArray ip = (jbyteArray) (*env)->GetObjectArrayElement(env, addrs, i);
+        if ((*env)->ExceptionCheck(env)) {
+            if (ip) (*env)->DeleteLocalRef(env, ip);
+            ok = false;
+            break;
+        }
         arr[i].transport = (uint8_t) t_vals[i];
         ok = to_c_addr(env, ip, p_vals[i], s_vals[i], &arr[i].address);
         if (ip) (*env)->DeleteLocalRef(env, ip);
@@ -908,14 +943,35 @@ JNIEXPORT jint JNICALL JN(componentGatherCandidates)(
             return BOSON_ICE_ERR_FAILED;
         }
         (*env)->GetIntArrayRegion(env, turn_client_transports, 0, tn, ct_vals);
-        (*env)->GetIntArrayRegion(env, turn_alloc_transports, 0, tn, at_vals);
-        (*env)->GetBooleanArrayRegion(env, turn_ipv4, 0, tn, v4_vals);
-        (*env)->GetBooleanArrayRegion(env, turn_ipv6, 0, tn, v6_vals);
-        (*env)->GetIntArrayRegion(env, turn_local_ports, 0, tn, lp_vals);
-        (*env)->GetIntArrayRegion(env, turn_local_scopes, 0, tn, ls_vals);
-        (*env)->GetIntArrayRegion(env, turn_server_ports, 0, tn, sp_vals);
-        (*env)->GetIntArrayRegion(env, turn_server_scopes, 0, tn, ss_vals);
-        ok = !(*env)->ExceptionCheck(env);
+        if ((*env)->ExceptionCheck(env)) ok = false;
+        if (ok) {
+            (*env)->GetIntArrayRegion(env, turn_alloc_transports, 0, tn, at_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
+        if (ok) {
+            (*env)->GetBooleanArrayRegion(env, turn_ipv4, 0, tn, v4_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
+        if (ok) {
+            (*env)->GetBooleanArrayRegion(env, turn_ipv6, 0, tn, v6_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
+        if (ok) {
+            (*env)->GetIntArrayRegion(env, turn_local_ports, 0, tn, lp_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
+        if (ok) {
+            (*env)->GetIntArrayRegion(env, turn_local_scopes, 0, tn, ls_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
+        if (ok) {
+            (*env)->GetIntArrayRegion(env, turn_server_ports, 0, tn, sp_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
+        if (ok) {
+            (*env)->GetIntArrayRegion(env, turn_server_scopes, 0, tn, ss_vals);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+        }
 
         for (jsize i = 0; ok && i < tn; i++) {
             if (ct_vals[i] < 0 || ct_vals[i] > 1 || at_vals[i] < 0 || at_vals[i] > 1) {
@@ -923,22 +979,39 @@ JNIEXPORT jint JNICALL JN(componentGatherCandidates)(
                 ok = false;
                 break;
             }
-            jbyteArray lip = (jbyteArray) (*env)->GetObjectArrayElement(env, turn_local_addrs, i);
-            jbyteArray sip = (jbyteArray) (*env)->GetObjectArrayElement(env, turn_server_addrs, i);
-            jstring user = (jstring) (*env)->GetObjectArrayElement(env, turn_usernames, i);
-            jstring pass = (jstring) (*env)->GetObjectArrayElement(env, turn_passwords, i);
+            jbyteArray lip = NULL;
+            jbyteArray sip = NULL;
+            jstring user = NULL;
+            jstring pass = NULL;
 
-            c_turns[i].client_transport = (uint8_t) ct_vals[i];
-            c_turns[i].allocation_transport = (uint8_t) at_vals[i];
-            c_turns[i].ipv4 = v4_vals[i] ? 1 : 0;
-            c_turns[i].ipv6 = v6_vals[i] ? 1 : 0;
+            lip = (jbyteArray) (*env)->GetObjectArrayElement(env, turn_local_addrs, i);
+            if ((*env)->ExceptionCheck(env)) ok = false;
+            if (ok) {
+                sip = (jbyteArray) (*env)->GetObjectArrayElement(env, turn_server_addrs, i);
+                if ((*env)->ExceptionCheck(env)) ok = false;
+            }
+            if (ok) {
+                user = (jstring) (*env)->GetObjectArrayElement(env, turn_usernames, i);
+                if ((*env)->ExceptionCheck(env)) ok = false;
+            }
+            if (ok) {
+                pass = (jstring) (*env)->GetObjectArrayElement(env, turn_passwords, i);
+                if ((*env)->ExceptionCheck(env)) ok = false;
+            }
 
-            ok = to_c_addr(env, lip, lp_vals[i], ls_vals[i], &c_turns[i].local_address)
-                && to_c_addr(env, sip, sp_vals[i], ss_vals[i], &c_turns[i].server_address)
-                && copy_utf8_string(env, user, &owned_users[i], &c_turns[i].username_len)
-                && copy_utf8_string(env, pass, &owned_passes[i], &c_turns[i].password_len);
-            c_turns[i].username = owned_users[i];
-            c_turns[i].password = owned_passes[i];
+            if (ok) {
+                c_turns[i].client_transport = (uint8_t) ct_vals[i];
+                c_turns[i].allocation_transport = (uint8_t) at_vals[i];
+                c_turns[i].ipv4 = v4_vals[i] ? 1 : 0;
+                c_turns[i].ipv6 = v6_vals[i] ? 1 : 0;
+
+                ok = to_c_addr(env, lip, lp_vals[i], ls_vals[i], &c_turns[i].local_address)
+                    && to_c_addr(env, sip, sp_vals[i], ss_vals[i], &c_turns[i].server_address)
+                    && copy_utf8_string(env, user, &owned_users[i], &c_turns[i].username_len)
+                    && copy_utf8_string(env, pass, &owned_passes[i], &c_turns[i].password_len);
+                c_turns[i].username = owned_users[i];
+                c_turns[i].password = owned_passes[i];
+            }
 
             if (lip) (*env)->DeleteLocalRef(env, lip);
             if (sip) (*env)->DeleteLocalRef(env, sip);

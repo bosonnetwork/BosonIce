@@ -602,6 +602,46 @@ class IceAgentTest {
         assertArrayEquals(payload, received);
     }
 
+    @Test
+    void zeroCapacityDirectByteBufferHandledWithoutError() {
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int streamId = agent.addStream();
+            int compId = agent.addComponent(streamId);
+
+            ByteBuffer emptyDirect = ByteBuffer.allocateDirect(0);
+            assertNull(agent.pollTransmit(emptyDirect, 0L));
+            assertNull(agent.pollRecv(streamId, emptyDirect));
+
+            RecvResult res = agent.handleRecv(streamId, compId, TransportType.UDP,
+                    addr("198.51.100.2", 6000), addr("192.0.2.1", 5000),
+                    emptyDirect, emptyDirect, 0L);
+            assertFalse(res.handledAsIce());
+            assertEquals(0, res.dataLength());
+
+            // Non-direct zero-capacity buffers must still be rejected.
+            ByteBuffer emptyHeap = ByteBuffer.allocate(0);
+            assertThrows(IllegalArgumentException.class, () -> agent.pollTransmit(emptyHeap, 0L));
+            assertThrows(IllegalArgumentException.class, () -> agent.pollRecv(streamId, emptyHeap));
+        }
+    }
+
+    @Test
+    void candidateBuilderRejectsFoundationExceeding64Utf8Bytes() {
+        InetSocketAddress a = addr("192.0.2.10", 5000);
+        String exact64 = "a".repeat(64);
+        Candidate ok = Candidate.builder(1, CandidateType.HOST, TransportType.UDP, exact64, a).build();
+        assertEquals(exact64, ok.foundation());
+
+        String ascii65 = "a".repeat(65);
+        assertThrows(IllegalArgumentException.class,
+                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, ascii65, a));
+
+        // 22 3-byte UTF-8 chars = 66 UTF-8 bytes (> 64 byte limit).
+        String utf8Over64 = "\u20AC".repeat(22);
+        assertThrows(IllegalArgumentException.class,
+                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, utf8Over64, a));
+    }
+
     private static boolean pollUntilClosed(IceAgent agent, long now) {
         for (int i = 0; i < 32; i++) {
             PollEvent ev = agent.poll(now);

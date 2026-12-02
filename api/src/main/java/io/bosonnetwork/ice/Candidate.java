@@ -23,6 +23,7 @@
 package io.bosonnetwork.ice;
 
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
@@ -258,6 +259,9 @@ public final class Candidate {
             }
             if (foundation == null || foundation.isEmpty()) {
                 throw new IllegalArgumentException("foundation must not be null or empty");
+            }
+            if (foundation.getBytes(StandardCharsets.UTF_8).length > 64) {
+                throw new IllegalArgumentException("foundation must be at most 64 UTF-8 bytes");
             }
             if (address == null || address.isUnresolved()) {
                 throw new IllegalArgumentException("address must be non-null and resolved");

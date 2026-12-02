@@ -116,7 +116,9 @@ if(NOT RICE_ARCHIVE)
         set(boson_rust_archive "${CMAKE_BINARY_DIR}/rust/${RUST_TARGET}/release/libboson_ice_build.a")
     endif()
 
-    set(boson_cargo_env "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/rust")
+    set(boson_cargo_env
+        "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/rust"
+        "BOSON_RICE_PROTO_VERSION=${boson_rice_proto_version}")
     if(DEFINED ENV{CARGO_HOME})
         list(APPEND boson_cargo_env "CARGO_HOME=$ENV{CARGO_HOME}")
     endif()

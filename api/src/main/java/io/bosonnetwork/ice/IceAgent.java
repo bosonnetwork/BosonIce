@@ -31,8 +31,11 @@ import java.util.List;
  * Sans-I/O RFC 8445 ICE agent wrapping Rust {@code rice-proto}.
  *
  * <p>All methods are thread-safe and serialized on this agent's internal monitor. Callers own
- * network sockets and timers and pass monotonic nanosecond timestamps ({@code nowNanos >= 0})
- * to time-dependent methods. Call {@link #close()} to free native memory when finished.
+ * network sockets and timers and pass nonnegative monotonic nanosecond timestamps
+ * ({@code nowNanos >= 0}) to time-dependent methods. Do not pass raw {@link System#nanoTime()}
+ * directly because its origin is arbitrary and may be negative; subtract a captured start mark
+ * (e.g. {@code Math.max(0L, System.nanoTime() - startNanos)}) instead. Call {@link #close()} to
+ * free native memory when finished.
  */
 public final class IceAgent extends NativeResource {
     /**

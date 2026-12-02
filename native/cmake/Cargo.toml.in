@@ -29,8 +29,8 @@ edition = "2021"
 crate-type = ["staticlib"]
 
 [dependencies]
-rice-proto = { version = "=0.4.3", default-features = false, features = ["std"] }
-stun-proto = { version = "2.0.1", default-features = false, features = ["std"] }
+rice-proto = { version = "=@boson_rice_proto_version@", default-features = false, features = ["std"] }
+stun-proto = { version = "=@boson_stun_proto_version@", default-features = false, features = ["std"] }
 
 [profile.release]
 debug = false

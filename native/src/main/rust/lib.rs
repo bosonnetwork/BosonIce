@@ -83,7 +83,7 @@ const BOSON_ICE_POLL_CLOSED: u8 = 7;
 
 const BOSON_ICE_MAX_FOUNDATION: usize = 64;
 
-const RICE_VERSION_CSTR: &[u8] = b"0.4.3\0";
+const RICE_VERSION_CSTR: &str = concat!(env!("BOSON_RICE_PROTO_VERSION"), "\0");
 
 #[derive(Clone, Copy)]
 struct CachedTurn {
@@ -1222,6 +1222,7 @@ pub unsafe extern "C" fn boson_ice_agent_close(
             Err(code) => return code,
         };
         let wrapper = unsafe { &mut *agent };
+        wrapper.pending_recv.clear();
         wrapper.agent.close(now);
         BOSON_ICE_OK
     }))
@@ -1308,12 +1309,13 @@ pub unsafe extern "C" fn boson_ice_agent_poll(
                     local_addr: t.local_addr(),
                     remote_addr: t.remote_addr(),
                 });
-                wrapper
-                    .selected_turns
-                    .insert((sp.stream_id, sp.component_id), cached_turn);
                 if let Some(mut stream) = wrapper.agent.mut_stream(sp.stream_id) {
                     if let Some(mut component) = stream.mut_component(sp.component_id) {
-                        let _ = component.set_selected_pair(pair.clone());
+                        if component.set_selected_pair(pair.clone()).is_ok() {
+                            wrapper
+                                .selected_turns
+                                .insert((sp.stream_id, sp.component_id), cached_turn);
+                        }
                     }
                 }
                 ev.kind = BOSON_ICE_POLL_SELECTED_PAIR;
@@ -1449,7 +1451,7 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
             .map(|q| q.is_empty())
             .unwrap_or(true);
 
-        let (handled, mut written, overflow_inline, drained_pending) = {
+        let (handled, mut written, wrote_inline, overflow_inline, drained_pending) = {
             let Some(mut stream) = wrapper.agent.mut_stream(sid) else {
                 return BOSON_ICE_ERR_RESOURCE_NOT_FOUND;
             };
@@ -1460,6 +1462,7 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
             let reply = stream.handle_incoming_data(cid, transmit, now);
             let handled = reply.handled;
             let mut written = 0usize;
+            let mut wrote_inline = false;
             let mut overflow = None;
             if let Some(data_range) = reply.data {
                 let bytes = data_range.as_ref();
@@ -1470,6 +1473,7 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
                         }
                     }
                     written = bytes.len();
+                    wrote_inline = true;
                 } else {
                     overflow = Some(bytes.to_vec());
                 }
@@ -1480,7 +1484,7 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
                     drained.push((pending.component_id, pending.data));
                 }
             }
-            (handled, written, overflow, drained)
+            (handled, written, wrote_inline, overflow, drained)
         };
 
         let queue = wrapper.pending_recv.entry(sid).or_default();
@@ -1492,7 +1496,7 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
             queue.push_back(item);
         }
 
-        if written == 0 {
+        if !wrote_inline {
             let can_pop_inline = queue
                 .front()
                 .map(|(front_cid, bytes)| {

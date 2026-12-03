@@ -632,13 +632,22 @@ class IceAgentTest {
     @Test
     void candidateBuilderValidatesFoundationIceGrammar() {
         InetSocketAddress a = addr("192.0.2.10", 5000);
-        String exact32 = "AbCdEf0123456789+-AbCdEf01234567";
+        String exact32 = "AbCdEf0123456789+/AbCdEf01234567";
         assertEquals(32, exact32.length());
         Candidate ok = Candidate.builder(1, CandidateType.HOST, TransportType.UDP, exact32, a)
                 .priority(2130706431L)
                 .build();
         assertEquals(exact32, ok.foundation());
         assertEquals(exact32, Candidate.parseSdp(ok.toSdpString()).foundation());
+
+        Candidate slashOk = Candidate.parseSdp("a=candidate:aa+/ 1 UDP 2130706431 192.0.2.10 5000 typ host");
+        assertEquals("aa+/", slashOk.foundation());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Candidate.builder(1, CandidateType.HOST, TransportType.UDP, "aa+-", a));
+        IceException hyphenRejected = assertThrows(IceException.class,
+                () -> Candidate.parseSdp("a=candidate:aa+- 1 UDP 2130706431 192.0.2.10 5000 typ host"));
+        assertEquals(IceError.CANDIDATE_PARSE, hyphenRejected.error());
 
         String ascii33 = "a".repeat(33);
         assertThrows(IllegalArgumentException.class,

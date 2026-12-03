@@ -112,6 +112,7 @@ if(NOT RICE_ARCHIVE)
     find_program(PYTHON3_EXECUTABLE NAMES python3 REQUIRED)
 
     file(GLOB boson_rice_patches CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${boson_rice_patches})
     execute_process(
         COMMAND "${PYTHON3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_rice_proto.py"

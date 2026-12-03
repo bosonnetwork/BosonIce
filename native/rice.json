@@ -1,5 +1,6 @@
 {
   "rice_proto": "0.4.3",
+  "rice_proto_sha256": "317f44f4204b7b156ad8eb1986501b2b3f5f2f61d52376f245c2611caf8298ac",
   "stun_proto": "2.0.1",
   "turn_client_proto": "0.7.1"
 }

@@ -42,9 +42,18 @@ def cargo_home_path(env):
     return Path.home() / '.cargo'
 
 
-def compute_stamp(version, patches):
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def compute_stamp(version, expected_sha256, patches):
     digest = hashlib.sha256()
     digest.update(f'rice-proto={version}\n'.encode('ascii'))
+    digest.update(f'rice-proto-sha256={expected_sha256}\n'.encode('ascii'))
     for patch in patches:
         digest.update(f'patch={patch.name}\n'.encode('ascii'))
         digest.update(patch.read_bytes())
@@ -52,21 +61,23 @@ def compute_stamp(version, patches):
     return digest.hexdigest() + '\n'
 
 
-def find_cached_crate(cargo_home, version):
+def find_verified_cached_crate(cargo_home, version, expected_sha256):
     crate_name = f'rice-proto-{version}.crate'
     matches = sorted(cargo_home.glob(f'registry/cache/*/{crate_name}'))
+    mismatched = []
     for match in matches:
-        if match.is_file():
+        if not match.is_file():
+            continue
+        actual = file_sha256(match)
+        if actual == expected_sha256:
             return match
-    return None
-
-
-def find_unpacked_crate(cargo_home, version):
-    dir_name = f'rice-proto-{version}'
-    matches = sorted(cargo_home.glob(f'registry/src/*/{dir_name}'))
-    for match in matches:
-        if (match / 'Cargo.toml').is_file():
-            return match
+        mismatched.append((match, actual))
+    if mismatched:
+        details = ', '.join(f'{path} (got {actual})' for path, actual in mismatched)
+        raise RuntimeError(
+            f'SHA-256 mismatch for cached rice-proto-{version}.crate: '
+            f'expected {expected_sha256}, found {details}'
+        )
     return None
 
 
@@ -146,10 +157,13 @@ def prepare_rice_proto(manifest_dir, driver_dir, cargo_executable='cargo', env=N
 
     upstream = json.loads((manifest_dir / 'rice.json').read_text(encoding='ascii'))
     version = upstream['rice_proto']
+    expected_sha256 = upstream.get('rice_proto_sha256', '').strip().lower()
+    if len(expected_sha256) != 64 or any(ch not in '0123456789abcdef' for ch in expected_sha256):
+        raise RuntimeError('native/rice.json must pin a valid 64-hex rice_proto_sha256')
     patches_dir = manifest_dir / 'patches'
     patches = sorted(patches_dir.glob('*.patch')) if patches_dir.is_dir() else []
 
-    stamp = compute_stamp(version, patches)
+    stamp = compute_stamp(version, expected_sha256, patches)
     vendor_dir = driver_dir / 'vendor'
     target_dir = vendor_dir / f'rice-proto-{version}'
     stamp_file = target_dir / STAMP_NAME
@@ -161,15 +175,13 @@ def prepare_rice_proto(manifest_dir, driver_dir, cargo_executable='cargo', env=N
         return target_dir
 
     cargo_home = cargo_home_path(run_env)
-    crate_archive = find_cached_crate(cargo_home, version)
-    unpacked_dir = None if crate_archive else find_unpacked_crate(cargo_home, version)
-    if crate_archive is None and unpacked_dir is None:
+    crate_archive = find_verified_cached_crate(cargo_home, version, expected_sha256)
+    if crate_archive is None:
         fetch_upstream_crate(driver_dir, version, cargo_executable, run_env)
-        crate_archive = find_cached_crate(cargo_home, version)
-        unpacked_dir = None if crate_archive else find_unpacked_crate(cargo_home, version)
-    if crate_archive is None and unpacked_dir is None:
+        crate_archive = find_verified_cached_crate(cargo_home, version, expected_sha256)
+    if crate_archive is None:
         raise RuntimeError(
-            f'Unable to locate upstream rice-proto-{version} in {cargo_home}'
+            f'Unable to locate verified rice-proto-{version}.crate in {cargo_home}'
         )
 
     vendor_dir.mkdir(parents=True, exist_ok=True)
@@ -179,10 +191,7 @@ def prepare_rice_proto(manifest_dir, driver_dir, cargo_executable='cargo', env=N
     staging_dir.mkdir(parents=True)
 
     try:
-        if crate_archive is not None:
-            extract_crate_tarball(crate_archive, version, staging_dir)
-        else:
-            shutil.copytree(unpacked_dir, staging_dir, dirs_exist_ok=True)
+        extract_crate_tarball(crate_archive, version, staging_dir)
         for patch_file in patches:
             apply_patch(staging_dir, patch_file, run_env)
         (staging_dir / STAMP_NAME).write_text(stamp, encoding='ascii')

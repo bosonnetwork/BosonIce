@@ -406,7 +406,7 @@ static bool to_c_candidate(JNIEnv *env, jint component_id, jint candidate_type, 
     for (size_t i = 0; i < flen; i++) {
         uint8_t c = fbytes[i];
         bool ok_char = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-            || (c >= '0' && c <= '9') || c == '+' || c == '-';
+            || (c >= '0' && c <= '9') || c == '+' || c == '/';
         if (!ok_char) {
             free(fbytes);
             throw_iae(env, "Candidate foundation contains invalid character");

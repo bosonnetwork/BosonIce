@@ -759,6 +759,331 @@ class TurnRelayTest {
         }
     }
 
+    @Test
+    void gracefulCloseAfterPrePollAllocateSuccessDeletesAndCloses() throws Exception {
+        InetSocketAddress turnServerAddr = addr("203.0.113.41", 3478);
+        InetSocketAddress relayAddr = addr("203.0.113.41", 53101);
+        InetSocketAddress clientTurnSock = addr("192.0.2.41", 43101);
+
+        MiniTurnServer turn = new MiniTurnServer(turnServerAddr, relayAddr, "boson-realm", "alice", "secret123");
+
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int stream = agent.addStream();
+            int comp = agent.addComponent(stream);
+            agent.setLocalCredentials(stream, IceCredentials.random());
+
+            TurnServer turnCfg = TurnServer.builder(
+                    TransportType.UDP, clientTurnSock, turnServerAddr, "alice", "secret123").build();
+            agent.gatherCandidates(stream, comp,
+                    Collections.emptyList(), Collections.emptyList(), List.of(turnCfg));
+
+            long now = 0L;
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            boolean deliveredAllocOk = false;
+
+            // Deliver Allocate 200 OK to handleRecv() and immediately initiateClose() BEFORE calling poll().
+            for (int i = 0; i < 32 && !deliveredAllocOk; i++) {
+                drainPoll(agent, now, null);
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    assertNotNull(reply);
+                    int replyType = ((reply[0] & 0xFF) << 8) | (reply[1] & 0xFF);
+                    rxBuf.clear();
+                    rxBuf.put(reply).flip();
+                    dataBuf.clear();
+                    agent.handleRecv(stream, comp, TransportType.UDP, turnServerAddr, clientTurnSock,
+                            rxBuf, dataBuf, now);
+                    if (replyType == 0x0103) {
+                        deliveredAllocOk = true;
+                        break;
+                    }
+                }
+                if (!deliveredAllocOk) {
+                    now += 10 * ONE_MS;
+                }
+            }
+            assertTrue(deliveredAllocOk, "Allocate 200 OK must be delivered before initiateClose");
+
+            // Call initiateClose() while AllocationCreated is still queued inside TurnClient.
+            agent.initiateClose(now);
+
+            boolean sawRemoveSocket = false;
+            boolean sawClosed = false;
+            for (int i = 0; i < 64 && !sawClosed; i++) {
+                List<PollEvent> events = new ArrayList<>();
+                long wait = drainPoll(agent, now, events);
+                for (PollEvent ev : events) {
+                    if (ev.type() == PollEventType.REMOVE_SOCKET) {
+                        sawRemoveSocket = true;
+                        assertEquals(comp, ev.componentId());
+                        assertEquals(clientTurnSock, ev.from());
+                    } else if (ev.type() == PollEventType.CLOSED) {
+                        sawClosed = true;
+                    }
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    if (reply != null) {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp, TransportType.UDP, turnServerAddr, tx.from(),
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now = wait > now ? wait : now + 10 * ONE_MS;
+            }
+            assertTrue(turn.deleted, "Pre-poll TURN allocation must be deleted (Lifetime=0)");
+            assertTrue(sawRemoveSocket, "Agent must emit REMOVE_SOCKET after deleting pre-poll allocation");
+            assertTrue(sawClosed, "Agent must reach CLOSED cleanly without wedging on undrained TurnEvent");
+        }
+    }
+
+    @Test
+    void gracefulCloseKeepsSharedStunTurnTcpSocketOpenUntilTurnCompletes() throws Exception {
+        InetSocketAddress sharedServer = addr("203.0.113.42", 3478);
+        InetSocketAddress relayAddr = addr("203.0.113.42", 53201);
+        InetSocketAddress localTcpBase = addr("192.0.2.42", 43200);
+        InetSocketAddress localTcpConnected = addr("192.0.2.42", 43201);
+
+        MiniTurnServer turn = new MiniTurnServer(sharedServer, relayAddr, "boson-realm", "alice", "secret123");
+
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int stream = agent.addStream();
+            int comp = agent.addComponent(stream);
+            agent.setLocalCredentials(stream, IceCredentials.random());
+
+            // Both STUN-TCP and TURN-TCP point to the same server and share one TCP connection.
+            TurnServer turnCfg = TurnServer.builder(
+                    TransportType.TCP, localTcpBase, sharedServer, "alice", "secret123").build();
+            agent.gatherCandidates(stream, comp,
+                    List.of(new LocalSocket(TransportType.TCP, localTcpBase)),
+                    List.of(new StunServer(TransportType.TCP, sharedServer)),
+                    List.of(turnCfg));
+
+            long now = 0L;
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            byte[] delayedAllocOk = null;
+            boolean allocatedTcp = false;
+
+            for (int i = 0; i < 64 && delayedAllocOk == null; i++) {
+                while (true) {
+                    PollEvent ev = agent.poll(now);
+                    if (ev.type() == PollEventType.ALLOCATE_SOCKET) {
+                        assertFalse(allocatedTcp, "STUN-TCP and TURN-TCP must share a single TCP allocation");
+                        allocatedTcp = true;
+                        agent.allocatedSocket(ev.streamId(), ev.componentId(), ev.transport(),
+                                ev.from(), ev.to(), localTcpConnected, now);
+                    } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                        break;
+                    }
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    int msgType = ((raw[0] & 0xFF) << 8) | (raw[1] & 0xFF);
+                    if (msgType == 0x0001) {
+                        // Leave the STUN Binding request outstanding alongside TURN Allocate.
+                        continue;
+                    }
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    assertNotNull(reply);
+                    int replyType = ((reply[0] & 0xFF) << 8) | (reply[1] & 0xFF);
+                    if (replyType == 0x0103) {
+                        delayedAllocOk = reply;
+                    } else {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp, TransportType.TCP, sharedServer, localTcpConnected,
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now += 10 * ONE_MS;
+            }
+            assertTrue(allocatedTcp, "Shared TCP socket must have been allocated");
+            assertNotNull(delayedAllocOk, "Authenticated TURN-TCP Allocate 200 OK must be ready");
+
+            // Close while both STUN-TCP and TURN-TCP share localTcpConnected -> sharedServer.
+            agent.initiateClose(now);
+            PollEvent beforeReply = agent.poll(now);
+            assertEquals(PollEventType.WAIT_UNTIL, beforeReply.type(),
+                    "Shared TCP socket must NOT be removed while TURN-TCP Allocate is still outstanding");
+
+            // Now deliver the TURN Allocate 200 OK and finish TURN DELETE teardown.
+            rxBuf.clear();
+            rxBuf.put(delayedAllocOk).flip();
+            dataBuf.clear();
+            agent.handleRecv(stream, comp, TransportType.TCP, sharedServer, localTcpConnected,
+                    rxBuf, dataBuf, now);
+
+            int removeCount = 0;
+            boolean sawClosed = false;
+            for (int i = 0; i < 64 && !sawClosed; i++) {
+                List<PollEvent> events = new ArrayList<>();
+                long wait = drainPoll(agent, now, events);
+                for (PollEvent ev : events) {
+                    if (ev.type() == PollEventType.REMOVE_SOCKET) {
+                        assertTrue(turn.deleted, "REMOVE_SOCKET must not fire before TURN DELETE completes");
+                        assertEquals(localTcpConnected, ev.from());
+                        assertEquals(sharedServer, ev.to());
+                        removeCount++;
+                    } else if (ev.type() == PollEventType.CLOSED) {
+                        sawClosed = true;
+                    }
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    if (reply != null) {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp, TransportType.TCP, sharedServer, tx.from(),
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now = wait > now ? wait : now + 10 * ONE_MS;
+            }
+            assertTrue(turn.deleted, "TURN-TCP allocation must be deleted during shutdown");
+            assertEquals(1, removeCount, "Shared TCP socket must be removed exactly once after TURN DELETE");
+            assertTrue(sawClosed, "Agent must reach CLOSED cleanly");
+        }
+    }
+
+    @Test
+    void gracefulClosePreservesComponentIdOnRemoveSocket() throws Exception {
+        InetSocketAddress turnServerAddr = addr("203.0.113.43", 3478);
+        InetSocketAddress relayAddr = addr("203.0.113.43", 53301);
+        InetSocketAddress clientTurnSock = addr("192.0.2.43", 43301);
+
+        MiniTurnServer turn = new MiniTurnServer(turnServerAddr, relayAddr, "boson-realm", "alice", "secret123");
+
+        try (IceAgent agent = new IceAgent(IceConfig.builder().controlling(true).build())) {
+            int stream = agent.addStream();
+            int comp1 = agent.addComponent(stream);
+            int comp2 = agent.addComponent(stream);
+            assertEquals(1, comp1);
+            assertEquals(2, comp2);
+            agent.setLocalCredentials(stream, IceCredentials.random());
+
+            TurnServer turnCfg = TurnServer.builder(
+                    TransportType.UDP, clientTurnSock, turnServerAddr, "alice", "secret123").build();
+            agent.gatherCandidates(stream, comp2,
+                    Collections.emptyList(), Collections.emptyList(), List.of(turnCfg));
+
+            long now = 0L;
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            byte[] delayedAllocOk = null;
+
+            for (int i = 0; i < 32 && delayedAllocOk == null; i++) {
+                drainPoll(agent, now, null);
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    assertNotNull(reply);
+                    int replyType = ((reply[0] & 0xFF) << 8) | (reply[1] & 0xFF);
+                    if (replyType == 0x0103) {
+                        delayedAllocOk = reply;
+                    } else {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp2, TransportType.UDP, turnServerAddr, clientTurnSock,
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now += 10 * ONE_MS;
+            }
+            assertNotNull(delayedAllocOk);
+
+            agent.initiateClose(now);
+            rxBuf.clear();
+            rxBuf.put(delayedAllocOk).flip();
+            dataBuf.clear();
+            agent.handleRecv(stream, comp2, TransportType.UDP, turnServerAddr, clientTurnSock,
+                    rxBuf, dataBuf, now);
+
+            int removedComponentId = -1;
+            boolean sawClosed = false;
+            for (int i = 0; i < 64 && !sawClosed; i++) {
+                List<PollEvent> events = new ArrayList<>();
+                long wait = drainPoll(agent, now, events);
+                for (PollEvent ev : events) {
+                    if (ev.type() == PollEventType.REMOVE_SOCKET) {
+                        removedComponentId = ev.componentId();
+                    } else if (ev.type() == PollEventType.CLOSED) {
+                        sawClosed = true;
+                    }
+                }
+                while (true) {
+                    txBuf.clear();
+                    TransmitInfo tx = agent.pollTransmit(txBuf, now);
+                    if (tx == null) {
+                        break;
+                    }
+                    txBuf.flip();
+                    byte[] raw = new byte[tx.length()];
+                    txBuf.get(raw);
+                    byte[] reply = turn.handleFromClient(tx.from(), raw);
+                    if (reply != null) {
+                        rxBuf.clear();
+                        rxBuf.put(reply).flip();
+                        dataBuf.clear();
+                        agent.handleRecv(stream, comp2, TransportType.UDP, turnServerAddr, tx.from(),
+                                rxBuf, dataBuf, now);
+                    }
+                }
+                now = wait > now ? wait : now + 10 * ONE_MS;
+            }
+            assertTrue(turn.deleted);
+            assertEquals(comp2, removedComponentId, "REMOVE_SOCKET must preserve component 2");
+            assertTrue(sawClosed);
+        }
+    }
+
     private static long drainPoll(IceAgent agent, long now, List<PollEvent> collector) {
         for (int i = 0; i < 64; i++) {
             PollEvent ev = agent.poll(now);

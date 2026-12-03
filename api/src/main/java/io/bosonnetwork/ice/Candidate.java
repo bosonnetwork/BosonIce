@@ -268,7 +268,7 @@ public final class Candidate {
             for (int i = 0; i < foundation.length(); i++) {
                 char c = foundation.charAt(i);
                 boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-                        || (c >= '0' && c <= '9') || c == '+' || c == '-';
+                        || (c >= '0' && c <= '9') || c == '+' || c == '/';
                 if (!ok) {
                     throw new IllegalArgumentException("foundation contains invalid ICE character: " + c);
                 }

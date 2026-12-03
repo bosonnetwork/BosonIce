@@ -24,10 +24,16 @@ upstream `rice-proto` release that includes the fix.
 
 3. `0003-agent-graceful-close-during-gathering.patch`
    - Stops pending/STUN gathering requests on `Agent::close`, rejects new
-     `gather_candidates` calls after close, routes any TURN allocation that
-     completes before shutdown into `checklist.pending_delete_turn_clients` so
-     it sends `Refresh(Lifetime = 0)` cleanly instead of panicking in
-     `add_local_gathered_candidate`, and keeps `Agent::poll` waiting until
-     in-flight gathering TURN clients finish closing before returning
-     `AgentPoll::Closed`.
+     `gather_candidates` calls after close, drains pending `TurnEvent`s before
+     and during TURN deletion so `pending_delete_turn_clients` always reaches
+     `TurnPollRet::Closed`, keeps shared TCP gathering sockets open until the
+     last request/client releases them, preserves originating `component_id`
+     on `RemoveSocket` events, and holds `AgentPoll::Closed` until in-flight
+     gathering TURN clients finish closing.
+   - Upstream status: unfixed in `0.4.3`.
+
+4. `0004-candidate-rfc8839-foundation.patch`
+   - Aligns `is_ice_char` in `src/candidate.rs` with RFC 8839 section 5.1
+     (`ALPHA / DIGIT / "+" / "/"`), fixing upstream's `'-'` typo and
+     restricting alphanumerics to ASCII.
    - Upstream status: unfixed in `0.4.3`.

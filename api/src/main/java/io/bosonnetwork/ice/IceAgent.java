@@ -416,6 +416,10 @@ public final class IceAgent extends NativeResource {
      * Reports the outcome of a prior {@link PollEventType#ALLOCATE_SOCKET} request.
      * Pass {@code localAddress == null} to indicate that socket creation or TCP connect failed.
      *
+     * <p>Once {@link #initiateClose(long)} has been called (or {@link PollEventType#CLOSED} has
+     * been observed), the caller owns cancelling or closing any pending socket-allocation attempts
+     * rather than waiting for a subsequent {@link PollEventType#REMOVE_SOCKET} event.
+     *
      * @param streamId stream identifier from the event
      * @param componentId component identifier from the event
      * @param transport transport protocol from the event
@@ -477,6 +481,10 @@ public final class IceAgent extends NativeResource {
      * Initiates graceful protocol shutdown, including TURN allocation teardown ({@code Lifetime = 0}).
      * Drive {@link #poll(long)} and {@link #pollTransmit(ByteBuffer, long)} until
      * {@link PollEventType#CLOSED} is observed before calling {@link #close()}.
+     *
+     * <p>Shutdown does not wait for pending external {@link PollEventType#ALLOCATE_SOCKET}
+     * connection attempts; callers should cancel or close any in-flight connects on their side
+     * once shutdown is initiated.
      *
      * @param nowNanos monotonic timestamp in nanoseconds ({@code >= 0})
      */

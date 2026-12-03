@@ -1,0 +1,13 @@
+diff --git a/src/candidate.rs b/src/candidate.rs
+index 5db383b..13a5f68 100644
+--- a/src/candidate.rs
++++ b/src/candidate.rs
+@@ -470,7 +470,7 @@ mod parse {
+     }
+ 
+     fn is_ice_char(c: char) -> bool {
+-        c.is_alphanumeric() || c == '+' || c == '-'
++        c.is_ascii_alphanumeric() || c == '+' || c == '/'
+     }
+ 
+     fn skip_spaces(s: &str) -> Result<&str, ParseCandidateError> {

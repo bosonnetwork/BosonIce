@@ -396,7 +396,7 @@ fn candidate_from_c(cand: &BosonIceCandidate) -> Result<Candidate, i32> {
     }
     if !cand.foundation[..flen]
         .iter()
-        .all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
     {
         return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
     }

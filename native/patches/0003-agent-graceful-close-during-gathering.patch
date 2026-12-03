@@ -1,5 +1,5 @@
 diff --git a/src/agent.rs b/src/agent.rs
-index 7732f56..b3e741b 100644
+index 7732f56..08b9b91 100644
 --- a/src/agent.rs
 +++ b/src/agent.rs
 @@ -314,6 +314,13 @@ impl Agent {
@@ -8,15 +8,15 @@ index 7732f56..b3e741b 100644
          self.checklistset.close(now);
 +        for stream in self.streams.iter_mut() {
 +            let checklist_id = stream.checklist_id;
-+            for client in stream.close_gatherers() {
++            for (component_id, client) in stream.close_gatherers() {
 +                self.checklistset
-+                    .delete_turn_client(checklist_id, client, now);
++                    .delete_turn_client(checklist_id, component_id, client, now);
 +            }
 +        }
      }
  
      /// The controlling state of this ICE agent.  This value may change throughout the ICE
-@@ -400,52 +407,92 @@ impl Agent {
+@@ -400,52 +407,93 @@ impl Agent {
      )]
      pub fn poll(&mut self, now: Instant) -> AgentPoll {
          let mut lowest_wait = None;
@@ -103,6 +103,7 @@ index 7732f56..b3e741b 100644
 +                            if let Some(turn_client) = candidate.turn_agent {
 +                                self.checklistset.delete_turn_client(
 +                                    checklist_id,
++                                    candidate.candidate.component_id,
 +                                    *turn_client,
 +                                    now,
 +                                );
@@ -156,10 +157,142 @@ index 6ea8ce0..5769962 100644
          let stream = self.agent.mut_stream_state(self.stream_id).unwrap();
          let component = stream.mut_component_state(self.component_id).unwrap();
 diff --git a/src/conncheck.rs b/src/conncheck.rs
-index 4daadb1..37d20e1 100644
+index 4daadb1..fb7bb3f 100644
 --- a/src/conncheck.rs
 +++ b/src/conncheck.rs
-@@ -4202,6 +4202,27 @@ impl ConnCheckListSet {
+@@ -492,6 +492,7 @@ pub struct ConnCheckList {
+ #[derive(Debug)]
+ struct CheckTurnClient {
+     id: StunAgentId,
++    component_id: usize,
+     client: TurnClient,
+     local_tcp_sockets: Vec<SocketAddr>,
+ }
+@@ -874,9 +875,9 @@ impl ConnCheckList {
+             })
+     }
+ 
+-    fn remove_turn_client_by_id(&mut self, id: StunAgentId) -> Option<TurnClient> {
++    fn remove_turn_client_by_id(&mut self, id: StunAgentId) -> Option<CheckTurnClient> {
+         if let Some(position) = self.turn_clients.iter().position(|client| id == client.id) {
+-            Some(self.turn_clients.remove(position).client)
++            Some(self.turn_clients.remove(position))
+         } else {
+             None
+         }
+@@ -969,6 +970,7 @@ impl ConnCheckList {
+     )]
+     pub fn add_local_gathered_candidate(&mut self, gathered: GatheredCandidate) -> bool {
+         let candidate_type = gathered.candidate.candidate_type;
++        let component_id = gathered.candidate.component_id;
+         let turn_id = if candidate_type == CandidateType::Relayed {
+             Some(StunAgentId::generate())
+         } else {
+@@ -981,6 +983,7 @@ impl ConnCheckList {
+             let client = gathered.turn_agent.unwrap();
+             self.turn_clients.push(CheckTurnClient {
+                 id: turn_id.unwrap(),
++                component_id,
+                 client: *client,
+                 local_tcp_sockets: Default::default(),
+             });
+@@ -3315,13 +3318,10 @@ impl ConnCheckListSet {
+             }
+             let checklist = &mut self.checklists[checklist_i];
+             let mut turn_client = checklist.remove_turn_client_by_id(turn_id).unwrap();
+-            let _ = turn_client.delete(now);
++            while turn_client.client.poll_event().is_some() {}
++            let _ = turn_client.client.delete(now);
+             let checklist = &mut self.checklists[checklist_i];
+-            checklist.pending_delete_turn_clients.push(CheckTurnClient {
+-                id: turn_id,
+-                client: turn_client,
+-                local_tcp_sockets: Default::default(),
+-            });
++            checklist.pending_delete_turn_clients.push(turn_client);
+             // socket remove will occur when the delete reply is received, or on timeout
+             return;
+         }
+@@ -3561,8 +3561,7 @@ impl ConnCheckListSet {
+                     } => {
+                         return CheckListSetPollRet::RemoveSocket {
+                             checklist_id,
+-                            // FIXME: hardcoded component
+-                            component_id: 1,
++                            component_id: client.component_id,
+                             transport: client.client.transport(),
+                             local_addr,
+                             remote_addr,
+@@ -3588,7 +3587,7 @@ impl ConnCheckListSet {
+                         pending.turn_connect_id = Some(id);
+                         return CheckListSetPollRet::AllocateSocket {
+                             checklist_id,
+-                            component_id: 1,
++                            component_id: client.component_id,
+                             transport: socket.transport,
+                             local_addr: socket.from,
+                             remote_addr: socket.to,
+@@ -3598,9 +3597,12 @@ impl ConnCheckListSet {
+             }
+             let mut idx = 0;
+             while let Some(client) = checklist.pending_delete_turn_clients.get_mut(idx) {
++                while client.client.poll_event().is_some() {}
+                 match client.client.poll(now) {
+                     TurnPollRet::Closed => {
+-                        let client = checklist.pending_delete_turn_clients.remove(idx).client;
++                        let removed = checklist.pending_delete_turn_clients.remove(idx);
++                        let component_id = removed.component_id;
++                        let client = removed.client;
+                         let transport = client.transport();
+                         if checklist
+                             .find_agent_for_5tuple(
+@@ -3612,8 +3614,7 @@ impl ConnCheckListSet {
+                         {
+                             return CheckListSetPollRet::RemoveSocket {
+                                 checklist_id,
+-                                // FIXME; hardcoded component id
+-                                component_id: 1,
++                                component_id,
+                                 transport,
+                                 local_addr: client.local_addr(),
+                                 remote_addr: client.remote_addr(),
+@@ -3646,8 +3647,7 @@ impl ConnCheckListSet {
+                     } => {
+                         return CheckListSetPollRet::RemoveSocket {
+                             checklist_id: checklist.checklist_id,
+-                            // FIXME: hardcoded component
+-                            component_id: 1,
++                            component_id: client.component_id,
+                             transport: client.client.transport(),
+                             local_addr,
+                             remote_addr,
+@@ -3682,6 +3682,7 @@ impl ConnCheckListSet {
+                         continue;
+                     }
+                     let conncheck_id = check.conncheck_id;
++                    let check_component_id = check.pair.local.component_id;
+                     if let Some(agent_id) = check.agent_id() {
+                         if let Some(agent) = checklist.mut_agent_by_id(agent_id) {
+                             trace!("polling existing stun request for check {conncheck_id}");
+@@ -3725,8 +3726,7 @@ impl ConnCheckListSet {
+                                 } => {
+                                     return CheckListSetPollRet::RemoveSocket {
+                                         checklist_id,
+-                                        // FIXME: hardcoded component
+-                                        component_id: 1,
++                                        component_id: check_component_id,
+                                         transport: client.transport(),
+                                         local_addr,
+                                         remote_addr,
+@@ -4195,6 +4195,7 @@ impl ConnCheckListSet {
+             let mut turn_clients = Vec::new();
+             core::mem::swap(&mut turn_clients, &mut checklist.turn_clients);
+             for mut client in turn_clients {
++                while client.client.poll_event().is_some() {}
+                 let _ = client.client.delete(now);
+                 checklist.pending_delete_turn_clients.push(client);
+             }
+@@ -4202,6 +4203,30 @@ impl ConnCheckListSet {
          }
          self.closed = true;
      }
@@ -171,15 +304,18 @@ index 4daadb1..37d20e1 100644
 +    pub(crate) fn delete_turn_client(
 +        &mut self,
 +        checklist_id: usize,
++        component_id: usize,
 +        mut client: TurnClient,
 +        now: Instant,
 +    ) {
 +        let Some(checklist) = self.mut_list(checklist_id) else {
 +            return;
 +        };
++        while client.poll_event().is_some() {}
 +        let _ = client.delete(now);
 +        checklist.pending_delete_turn_clients.push(CheckTurnClient {
 +            id: StunAgentId::generate(),
++            component_id,
 +            client,
 +            local_tcp_sockets: Default::default(),
 +        });
@@ -188,7 +324,7 @@ index 4daadb1..37d20e1 100644
  
  /// Return values for polling a set of checklists.
 diff --git a/src/gathering.rs b/src/gathering.rs
-index cf2cb22..319b2aa 100644
+index cf2cb22..3b1bcbf 100644
 --- a/src/gathering.rs
 +++ b/src/gathering.rs
 @@ -87,6 +87,7 @@ struct Request {
@@ -240,7 +376,7 @@ index cf2cb22..319b2aa 100644
      /// Wait until the specified Instant passes
      WaitUntil(Instant),
      /// A new local candidate was discovered
-@@ -391,12 +403,67 @@ impl StunGatherer {
+@@ -391,12 +403,87 @@ impl StunGatherer {
              pending_transmits: Default::default(),
              pending_requests,
              pending_tcp: Default::default(),
@@ -252,12 +388,29 @@ index cf2cb22..319b2aa 100644
          }
      }
  
-+    pub(crate) fn close(&mut self) -> Vec<TurnClient> {
++    fn maybe_queue_remove_tcp_socket(&mut self, local_addr: SocketAddr, remote_addr: SocketAddr) {
++        let still_in_use = self.requests.iter().any(|req| {
++            !req.completed
++                && req.protocol.transport() == TransportType::Tcp
++                && req.base_addr == local_addr
++                && req.server == remote_addr
++        });
++        if still_in_use {
++            return;
++        }
++        let tuple = (TransportType::Tcp, local_addr, remote_addr);
++        if !self.pending_remove_sockets.contains(&tuple) {
++            self.pending_remove_sockets.push_back(tuple);
++        }
++    }
++
++    pub(crate) fn close(&mut self) -> Vec<(usize, TurnClient)> {
 +        self.closing = true;
 +        let mut turn_clients = Vec::new();
++        let mut removed_tcp_sockets = Vec::new();
 +        for pending in self.pending_candidates.drain(..) {
 +            if let Some(client) = pending.turn_agent {
-+                turn_clients.push(*client);
++                turn_clients.push((pending.candidate.component_id, *client));
 +            }
 +        }
 +        self.pending_transmits.clear();
@@ -273,33 +426,36 @@ index cf2cb22..319b2aa 100644
 +                StunOrTurnClient::Stun(_) => {
 +                    let request = self.requests.remove(idx);
 +                    if request.protocol.transport() == TransportType::Tcp {
-+                        self.pending_remove_sockets.push_back((
-+                            TransportType::Tcp,
-+                            request.base_addr,
-+                            request.server,
-+                        ));
++                        removed_tcp_sockets.push((request.base_addr, request.server));
 +                    }
 +                }
 +                StunOrTurnClient::Turn(client) => {
 +                    if !self.requests[idx].sent {
 +                        let request = self.requests.remove(idx);
 +                        if request.protocol.transport() == TransportType::Tcp {
-+                            self.pending_remove_sockets.push_back((
-+                                TransportType::Tcp,
-+                                request.base_addr,
-+                                request.server,
-+                            ));
++                            removed_tcp_sockets.push((request.base_addr, request.server));
 +                        }
 +                    } else if client.relayed_addresses().next().is_some() {
 +                        let request = self.requests.remove(idx);
++                        let component_id = request.component_id;
 +                        let StunOrTurnClient::Turn(client) = request.agent else {
 +                            unreachable!();
 +                        };
-+                        turn_clients.push(*client);
++                        turn_clients.push((component_id, *client));
 +                    } else {
 +                        idx += 1;
 +                    }
 +                }
++            }
++        }
++        for (local_addr, remote_addr) in removed_tcp_sockets {
++            let owned_by_deleting_turn = turn_clients.iter().any(|(_, client)| {
++                client.transport() == TransportType::Tcp
++                    && client.local_addr() == local_addr
++                    && client.remote_addr() == remote_addr
++            });
++            if !owned_by_deleting_turn {
++                self.maybe_queue_remove_tcp_socket(local_addr, remote_addr);
 +            }
 +        }
 +        turn_clients
@@ -308,7 +464,7 @@ index cf2cb22..319b2aa 100644
      pub(crate) fn set_request_retransmits(&mut self, rto: RequestRto) {
          for request in self.pending_requests.iter_mut() {
              match request.method {
-@@ -418,6 +485,15 @@ impl StunGatherer {
+@@ -418,6 +505,15 @@ impl StunGatherer {
      /// or [`GatherPoll::Complete`] is returned.
      #[tracing::instrument(name = "gatherer_poll", level = "trace", ret, skip(self))]
      pub(crate) fn poll(&mut self, now: Instant) -> GatherPoll {
@@ -324,7 +480,7 @@ index cf2cb22..319b2aa 100644
          let mut lowest_wait = None;
  
          let rto = self.rto.clone();
-@@ -558,6 +634,7 @@ impl StunGatherer {
+@@ -558,6 +654,7 @@ impl StunGatherer {
                  other_preference: pending_request.other_preference,
                  component_id: pending_request.component_id,
                  completed: false,
@@ -332,7 +488,15 @@ index cf2cb22..319b2aa 100644
                  agent,
              });
          }
-@@ -608,7 +685,18 @@ impl StunGatherer {
+@@ -569,6 +666,7 @@ impl StunGatherer {
+         }
+ 
+         let mut turn_ret = None;
++        let mut failed_tcp_sockets = Vec::new();
+         'requests: for (idx, request) in self.requests.iter_mut().enumerate() {
+             if request.completed {
+                 continue;
+@@ -608,7 +706,14 @@ impl StunGatherer {
                                      "failed to create allocation on server {} for family {family}",
                                      request.server
                                  );
@@ -342,17 +506,13 @@ index cf2cb22..319b2aa 100644
 +                                    if self.closing
 +                                        && request.protocol.transport() == TransportType::Tcp
 +                                    {
-+                                        self.pending_remove_sockets.push_back((
-+                                            TransportType::Tcp,
-+                                            request.base_addr,
-+                                            request.server,
-+                                        ));
++                                        failed_tcp_sockets.push((request.base_addr, request.server));
 +                                    }
 +                                }
                              }
                              TurnEvent::AllocationCreated(transport, relayed_address) => {
                                  request.completed = true;
-@@ -669,7 +757,18 @@ impl StunGatherer {
+@@ -669,7 +774,14 @@ impl StunGatherer {
                      }
                      match client.poll(now) {
                          TurnPollRet::Closed => {
@@ -362,17 +522,23 @@ index cf2cb22..319b2aa 100644
 +                                if self.closing
 +                                    && request.protocol.transport() == TransportType::Tcp
 +                                {
-+                                    self.pending_remove_sockets.push_back((
-+                                        TransportType::Tcp,
-+                                        request.base_addr,
-+                                        request.server,
-+                                    ));
++                                    failed_tcp_sockets.push((request.base_addr, request.server));
 +                                }
 +                            }
                          }
                          TurnPollRet::WaitUntil(new_time) => {
                              if let Some(time) = lowest_wait {
-@@ -704,9 +803,19 @@ impl StunGatherer {
+@@ -694,6 +806,9 @@ impl StunGatherer {
+                 }
+             }
+         }
++        for (local_addr, remote_addr) in failed_tcp_sockets {
++            self.maybe_queue_remove_tcp_socket(local_addr, remote_addr);
++        }
+         if let Some((turn_idx, cand)) = turn_ret {
+             let request = self.requests.remove(turn_idx);
+             let StunOrTurnClient::Turn(client) = request.agent else {
+@@ -704,9 +819,19 @@ impl StunGatherer {
                  turn_agent: Some(client),
              });
          }
@@ -393,7 +559,7 @@ index cf2cb22..319b2aa 100644
              GatherPoll::Finished
          } else {
              self.completed = true;
-@@ -795,6 +904,7 @@ impl StunGatherer {
+@@ -795,6 +920,7 @@ impl StunGatherer {
                  }
                  StunOrTurnClient::Turn(client) => {
                      if let Some(transmit) = client.poll_transmit(now) {
@@ -401,7 +567,7 @@ index cf2cb22..319b2aa 100644
                          trace!(
                              "returning {:?} byte {} transmission from {} -> {}",
                              transmit.data.len(),
-@@ -1043,6 +1153,13 @@ impl StunGatherer {
+@@ -1043,6 +1169,13 @@ impl StunGatherer {
          if transport != TransportType::Tcp {
              return;
          };
@@ -416,7 +582,7 @@ index cf2cb22..319b2aa 100644
          let Some(pending_tcp_idx) = self
              .pending_tcp
 diff --git a/src/stream.rs b/src/stream.rs
-index 0aecade..3bf6b4f 100644
+index 0aecade..42739ba 100644
 --- a/src/stream.rs
 +++ b/src/stream.rs
 @@ -640,7 +640,9 @@ impl StreamState {
@@ -434,7 +600,7 @@ index 0aecade..3bf6b4f 100644
          None
      }
  
-+    pub(crate) fn close_gatherers(&mut self) -> Vec<crate::turn::TurnClient> {
++    pub(crate) fn close_gatherers(&mut self) -> Vec<(usize, crate::turn::TurnClient)> {
 +        let mut turn_clients = Vec::new();
 +        for component in self.components.iter_mut() {
 +            let Some(component) = component else {

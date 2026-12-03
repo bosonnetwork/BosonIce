@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "71ce09811127cd40fc5417c3216451d1f7c78d16ba4136c1be76c567e0c426b3",
+  "cargo_lock_sha256": "c8ae8371a2189c5d9d113ff5c2103a2abdc4c6f1d40665e67e5240f2f055d833",
   "packages": [
     {
       "notices": [
@@ -172,11 +172,11 @@
     },
     {
       "notices": [
-        "pin-project-lite-0.2.18/LICENSE-APACHE",
-        "pin-project-lite-0.2.18/LICENSE-MIT"
+        "pin-project-lite-0.2.19/LICENSE-APACHE",
+        "pin-project-lite-0.2.19/LICENSE-MIT"
       ],
       "package": "pin-project-lite",
-      "version": "0.2.18"
+      "version": "0.2.19"
     },
     {
       "notices": [
@@ -248,12 +248,18 @@
       "version": "0.9.5"
     },
     {
-      "notices": [],
+      "notices": [
+        "rice-proto-0.4.3/LICENSE-APACHE",
+        "rice-proto-0.4.3/LICENSE-MIT"
+      ],
       "package": "rice-proto",
       "version": "0.4.3"
     },
     {
-      "notices": [],
+      "notices": [
+        "rice-stun-types-0.4.3/LICENSE-APACHE",
+        "rice-stun-types-0.4.3/LICENSE-MIT"
+      ],
       "package": "rice-stun-types",
       "version": "0.4.3"
     },

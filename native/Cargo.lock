@@ -189,9 +189,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "ppv-lite86"
@@ -281,6 +281,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 [[package]]
 name = "rice-proto"
 version = "0.4.3"
+source = "git+https://github.com/bosonnetwork/librice?rev=bf2ebafd4229030edf84e606b05703e8408ec828#bf2ebafd4229030edf84e606b05703e8408ec828"
 dependencies = [
  "byteorder",
  "nom",
@@ -295,8 +296,7 @@ dependencies = [
 [[package]]
 name = "rice-stun-types"
 version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4b4cea7c7d4a3d0189c78cf45b25af80c02f5aa3978bae3d47e150f77f91d7f"
+source = "git+https://github.com/bosonnetwork/librice?rev=bf2ebafd4229030edf84e606b05703e8408ec828#bf2ebafd4229030edf84e606b05703e8408ec828"
 dependencies = [
  "byteorder",
  "rand 0.9.5",

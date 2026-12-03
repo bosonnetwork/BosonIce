@@ -22,6 +22,7 @@
 
 """Toolchain discovery and Windows xwin provisioning helpers."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -31,7 +32,6 @@ import subprocess
 import buildlog
 import native_config as config
 from native_config import TARGETS, output
-import prepare_rice_proto
 
 
 def revision_parts(text):
@@ -154,13 +154,14 @@ def prepare_driver(work, lock, env=None):
     (driver / 'src').mkdir(parents=True, exist_ok=True)
     manifest = (config.ROOT / 'native/cmake/Cargo.toml.in').read_text()
     manifest = manifest.replace('@boson_rice_proto_version@', config.UPSTREAM['rice_proto'])
+    manifest = manifest.replace('@boson_rice_proto_git@', config.UPSTREAM['rice_proto_git'])
+    manifest = manifest.replace('@boson_rice_proto_rev@', config.UPSTREAM['rice_proto_rev'])
     manifest = manifest.replace('@boson_stun_proto_version@', config.UPSTREAM['stun_proto'])
     manifest = manifest.replace('@boson_turn_client_proto_version@', config.UPSTREAM['turn_client_proto'])
     config.write_if_changed(driver / 'Cargo.toml', manifest)
     config.write_if_changed(driver / 'src/lib.rs', (config.ROOT / 'native/src/main/rust/lib.rs').read_text())
     if lock.is_file():
         config.write_if_changed(driver / 'Cargo.lock', lock.read_text())
-    prepare_rice_proto.prepare_rice_proto(config.ROOT / 'native', driver, env=env)
     return driver
 
 
@@ -173,6 +174,17 @@ def collect_licenses(driver, work, cargo_home, triple, env, offline=True):
                 '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}']
     tree = output(*command, env=env)
     packages = sorted(set(re.findall(r'^([\w-]+) v([\d.]+[^\s]*)', tree, re.M)))
+
+    meta_cmd = ['cargo', 'metadata', '--format-version', '1', '--locked']
+    if offline:
+        meta_cmd.append('--offline')
+    meta_cmd += ['--manifest-path', str(driver / 'Cargo.toml'), '--filter-platform', triple]
+    metadata = json.loads(output(*meta_cmd, env=env))
+    meta_by_pkg = {}
+    for pkg in metadata.get('packages', []):
+        meta_by_pkg.setdefault((pkg['name'], pkg['version']), []).append(pkg)
+
+    git_checkouts = (cargo_home / 'git/checkouts').resolve()
     destination = work / 'licenses'
     if destination.exists():
         shutil.rmtree(destination)
@@ -181,14 +193,29 @@ def collect_licenses(driver, work, cargo_home, triple, env, offline=True):
     for name, version in packages:
         if name == 'boson-ice-build':
             continue
-        directories = list(cargo_home.glob(f'registry/src/*/{name}-{version}'))
-        vendored = driver / 'vendor' / f'{name}-{version}'
-        if vendored.is_dir():
-            directories.insert(0, vendored)
+        directories = []
+        spdx_license = None
+        for pkg in meta_by_pkg.get((name, version), []):
+            if spdx_license is None and pkg.get('license'):
+                spdx_license = pkg['license']
+            pkg_dir = Path(pkg['manifest_path']).resolve().parent
+            if pkg_dir.is_dir() and pkg_dir not in directories:
+                directories.append(pkg_dir)
+            # For workspace members inside a Cargo git checkout (e.g. librice/rice-proto),
+            # also inspect the repository checkout root for shared LICENSE* files.
+            try:
+                rel = pkg_dir.relative_to(git_checkouts)
+                if len(rel.parts) >= 3:
+                    repo_root = git_checkouts / rel.parts[0] / rel.parts[1]
+                    if repo_root.is_dir() and repo_root not in directories:
+                        directories.append(repo_root)
+            except ValueError:
+                pass
+        if not directories:
+            directories = list(cargo_home.glob(f'registry/src/*/{name}-{version}'))
         if not directories:
             raise RuntimeError('Crate source not found for resolved dependency ' + name + '-' + version)
         notices = []
-        spdx_license = None
         for directory in directories:
             if spdx_license is None:
                 manifest_file = directory / 'Cargo.toml'

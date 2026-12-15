@@ -49,10 +49,14 @@ final class Native {
         }
     }
 
-    static byte[] addressBytes(InetSocketAddress address) {
+    static void checkSocketAddress(InetSocketAddress address) {
         if (address == null || address.isUnresolved() || address.getAddress() == null) {
             throw new IllegalArgumentException("Socket address must be non-null and resolved");
         }
+    }
+
+    static byte[] addressBytes(InetSocketAddress address) {
+        checkSocketAddress(address);
         return address.getAddress().getAddress();
     }
 
@@ -189,6 +193,14 @@ final class Native {
             ByteBuffer dataOut, int dataOutPos, int dataOutLen,
             long nowNanos);
 
+    static native long streamHandleRecvInPlace(long handle, int streamId, int componentId,
+            int transport,
+            byte[] fromAddr, int fromPort, int fromScopeId,
+            byte[] toAddr, int toPort, int toScopeId,
+            ByteBuffer packet, int packetPos, int packetLen,
+            ByteBuffer dataOut, int dataOutPos, int dataOutLen,
+            long nowNanos);
+
     static native PendingPacket streamPollRecv(long handle, int streamId,
             ByteBuffer dataOut, int dataOutPos, int dataOutLen);
 
@@ -196,4 +208,10 @@ final class Native {
             ByteBuffer payload, int payloadPos, int payloadLen,
             ByteBuffer packetOut, int packetOutPos, int packetOutLen,
             long nowNanos);
+
+    static native int componentSendDataCached(long handle, int streamId, int componentId,
+            ByteBuffer payload, int payloadPos, int payloadLen,
+            ByteBuffer packetOut, int packetOutPos, int packetOutLen,
+            long nowNanos, long expectedRouteVersion,
+            TransmitInfo[] routeInfoOut, long[] routeVersionOut);
 }

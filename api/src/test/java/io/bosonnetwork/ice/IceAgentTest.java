@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -812,6 +813,241 @@ class IceAgentTest {
             byte[] got = new byte[pkt.length()];
             drained.get(got);
             assertArrayEquals(payload, got);
+        }
+    }
+
+    @Test
+    void zeroAllocInPlaceRecvAndCachedRouteSend() {
+        InetSocketAddress addrA = addr("192.0.2.1", 5000);
+        InetSocketAddress addrB = addr("198.51.100.2", 6000);
+
+        try (IceAgent agentA = new IceAgent(IceConfig.builder().controlling(true).build());
+             IceAgent agentB = new IceAgent(IceConfig.builder().controlling(false).build())) {
+
+            int streamA = agentA.addStream();
+            int compA = agentA.addComponent(streamA);
+            int streamB = agentB.addStream();
+            int compB = agentB.addComponent(streamB);
+
+            IceCredentials credsA = IceCredentials.random();
+            IceCredentials credsB = IceCredentials.random();
+            agentA.setLocalCredentials(streamA, credsA);
+            agentA.setRemoteCredentials(streamA, credsB);
+            agentB.setLocalCredentials(streamB, credsB);
+            agentB.setRemoteCredentials(streamB, credsA);
+
+            agentA.gatherCandidates(streamA, compA,
+                    List.of(LocalSocket.udp(addrA)), Collections.emptyList(), Collections.emptyList());
+            agentB.gatherCandidates(streamB, compB,
+                    List.of(LocalSocket.udp(addrB)), Collections.emptyList(), Collections.emptyList());
+
+            long now = 0L;
+            List<Candidate> candsA = new ArrayList<>();
+            List<Candidate> candsB = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                PollEvent ev = agentA.poll(now);
+                if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                    candsA.add(ev.candidate());
+                } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                    break;
+                }
+            }
+            for (int i = 0; i < 16; i++) {
+                PollEvent ev = agentB.poll(now);
+                if (ev.type() == PollEventType.GATHERED_CANDIDATE) {
+                    candsB.add(ev.candidate());
+                } else if (ev.type() == PollEventType.WAIT_UNTIL) {
+                    break;
+                }
+            }
+            for (Candidate c : candsA) {
+                agentB.addRemoteCandidate(streamB, c);
+            }
+            for (Candidate c : candsB) {
+                agentA.addRemoteCandidate(streamA, c);
+            }
+            agentA.endOfLocalCandidates(streamA);
+            agentA.endOfRemoteCandidates(streamA);
+            agentB.endOfLocalCandidates(streamB);
+            agentB.endOfRemoteCandidates(streamB);
+
+            ByteBuffer txBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer rxBuf = ByteBuffer.allocateDirect(4096);
+            ByteBuffer dataBuf = ByteBuffer.allocateDirect(4096);
+            Queue<Packet> toA = new ArrayDeque<>();
+            Queue<Packet> toB = new ArrayDeque<>();
+            RecvOutcome handshakeOutcome = new RecvOutcome();
+
+            for (int iter = 0; iter < 200; iter++) {
+                long waitA = drainPoll(agentA, now);
+                long waitB = drainPoll(agentB, now);
+                drainTransmits(agentA, now, txBuf, toB);
+                drainTransmits(agentB, now, txBuf, toA);
+                boolean delivered = false;
+                while (!toA.isEmpty()) {
+                    Packet p = toA.poll();
+                    rxBuf.clear();
+                    rxBuf.put(p.bytes).flip();
+                    dataBuf.clear();
+                    agentA.handleRecv(streamA, compA, p.transport, p.from, p.to,
+                            rxBuf, dataBuf, now, handshakeOutcome);
+                    delivered = true;
+                }
+                while (!toB.isEmpty()) {
+                    Packet p = toB.poll();
+                    rxBuf.clear();
+                    rxBuf.put(p.bytes).flip();
+                    dataBuf.clear();
+                    agentB.handleRecv(streamB, compB, p.transport, p.from, p.to,
+                            rxBuf, dataBuf, now, handshakeOutcome);
+                    delivered = true;
+                }
+                if (agentA.componentState(streamA, compA) == ComponentState.CONNECTED
+                        && agentB.componentState(streamB, compB) == ComponentState.CONNECTED) {
+                    break;
+                }
+                if (!delivered) {
+                    long next = Math.min(waitA, waitB);
+                    now = next > now ? next : now + 10 * ONE_MS;
+                }
+            }
+            assertEquals(ComponentState.CONNECTED, agentA.componentState(streamA, compA));
+            assertEquals(ComponentState.CONNECTED, agentB.componentState(streamB, compB));
+
+            TransmitRoute route = new TransmitRoute();
+            assertFalse(route.hasRoute());
+            assertEquals(-1, route.streamId());
+            assertNull(route.transport());
+
+            byte[] msg1 = new byte[1200];
+            msg1[0] = 0x41;
+            for (int i = 1; i < msg1.length; i++) {
+                msg1[i] = (byte) ((i * 13) & 0xff);
+            }
+            ByteBuffer inBuf = ByteBuffer.allocateDirect(1200);
+            inBuf.put(msg1).flip();
+            ByteBuffer wireBuf = ByteBuffer.allocateDirect(2048);
+
+            // First cached send populates TransmitRoute at non-zero output position.
+            wireBuf.position(32);
+            int written1 = agentA.sendData(streamA, compA, inBuf, wireBuf, now, route);
+            assertEquals(msg1.length, written1);
+            assertEquals(msg1.length, inBuf.position());
+            assertEquals(32 + written1, wireBuf.position());
+            assertTrue(route.hasRoute());
+            assertEquals(streamA, route.streamId());
+            assertEquals(TransportType.UDP, route.transport());
+            assertEquals(addrA, route.from());
+            assertEquals(addrB, route.to());
+            assertEquals(written1, route.length());
+            InetSocketAddress cachedFrom = route.from();
+            InetSocketAddress cachedTo = route.to();
+
+            // Second cached send reuses exact InetSocketAddress references without reallocation.
+            byte[] msg2 = "second-cached-route-packet".getBytes(StandardCharsets.UTF_8);
+            msg2[0] = 0x42;
+            inBuf.clear();
+            inBuf.put(msg2).flip();
+            wireBuf.clear();
+            int written2 = agentA.sendData(streamA, compA, inBuf, wireBuf, now, route);
+            assertEquals(msg2.length, written2);
+            assertSame(cachedFrom, route.from());
+            assertSame(cachedTo, route.to());
+            assertEquals(written2, route.length());
+
+            final long ts = now;
+            // BUFFER_TOO_SHORT throws with required length and leaves positions and cached route intact.
+            inBuf.clear();
+            inBuf.put(msg1).flip();
+            ByteBuffer tinyOut = ByteBuffer.allocateDirect(16);
+            IceException tooShort = assertThrows(IceException.class,
+                    () -> agentA.sendData(streamA, compA, inBuf, tinyOut, ts, route));
+            assertEquals(IceError.BUFFER_TOO_SHORT, tooShort.error());
+            assertEquals(msg1.length, tooShort.requiredCapacity());
+            assertEquals(0, inBuf.position());
+            assertEquals(0, tinyOut.position());
+            assertSame(cachedFrom, route.from());
+            assertSame(cachedTo, route.to());
+
+            // Reusing the same TransmitRoute on a different IceAgent refreshes addresses automatically.
+            inBuf.clear();
+            inBuf.put(msg2).flip();
+            wireBuf.clear();
+            int writtenB = agentB.sendData(streamB, compB, inBuf, wireBuf, now, route);
+            assertEquals(msg2.length, writtenB);
+            assertEquals(addrB, route.from());
+            assertEquals(addrA, route.to());
+
+            // Reset forces route refresh on the next send.
+            route.reset();
+            assertFalse(route.hasRoute());
+            inBuf.clear();
+            inBuf.put(msg1).flip();
+            wireBuf.clear();
+            int writtenAfterReset = agentA.sendData(streamA, compA, inBuf, wireBuf, now, route);
+            assertEquals(msg1.length, writtenAfterReset);
+            assertEquals(addrA, route.from());
+            assertEquals(addrB, route.to());
+
+            // In-place RX at non-zero buffer position leaves dataOut untouched and slices packet in place.
+            rxBuf.clear();
+            rxBuf.position(48);
+            rxBuf.put(msg1);
+            rxBuf.limit(48 + msg1.length).position(48);
+            dataBuf.clear();
+            RecvOutcome outcome = new RecvOutcome();
+            agentB.handleRecv(streamB, compB, TransportType.UDP, addrA, addrB,
+                    rxBuf, dataBuf, now, outcome);
+            assertFalse(outcome.handledAsIce());
+            assertFalse(outcome.hasMoreData());
+            assertTrue(outcome.isInPlace());
+            assertEquals(48, outcome.dataOffset());
+            assertEquals(msg1.length, outcome.dataLength());
+            assertEquals(48 + msg1.length, rxBuf.position());
+            assertEquals(0, dataBuf.position());
+            byte[] got1 = new byte[outcome.dataLength()];
+            rxBuf.limit(outcome.dataOffset() + outcome.dataLength()).position(outcome.dataOffset());
+            rxBuf.get(got1);
+            assertArrayEquals(msg1, got1);
+
+            // Second packet with fresh equal InetSocketAddress exercises cached RX address path and null dataOut.
+            rxBuf.clear();
+            rxBuf.put(msg2).flip();
+            agentB.handleRecv(streamB, compB, TransportType.UDP, addr("192.0.2.1", 5000), addrB,
+                    rxBuf, null, now, outcome);
+            assertFalse(outcome.handledAsIce());
+            assertFalse(outcome.hasMoreData());
+            assertTrue(outcome.isInPlace());
+            assertEquals(0, outcome.dataOffset());
+            assertEquals(msg2.length, outcome.dataLength());
+            byte[] got2 = new byte[outcome.dataLength()];
+            rxBuf.limit(outcome.dataLength()).position(0);
+            rxBuf.get(got2);
+            assertArrayEquals(msg2, got2);
+
+            // Argument validation.
+            rxBuf.clear();
+            rxBuf.put(msg2).flip();
+            assertThrows(IllegalArgumentException.class,
+                    () -> agentB.handleRecv(streamB, compB, TransportType.UDP, addrA, addrB,
+                            rxBuf, dataBuf, ts, null));
+            assertThrows(IllegalArgumentException.class,
+                    () -> agentB.handleRecv(streamB, compB, TransportType.UDP, addrA, addrB,
+                            rxBuf, rxBuf, ts, outcome));
+            assertThrows(IllegalArgumentException.class,
+                    () -> agentA.sendData(streamA, compA, inBuf, wireBuf, ts, null));
+
+            agentA.close();
+            inBuf.clear();
+            inBuf.put(msg2).flip();
+            wireBuf.clear();
+            assertThrows(IllegalStateException.class,
+                    () -> agentA.sendData(streamA, compA, inBuf, wireBuf, ts, route));
+            rxBuf.clear();
+            rxBuf.put(msg2).flip();
+            assertThrows(IllegalStateException.class,
+                    () -> agentA.handleRecv(streamA, compA, TransportType.UDP, addrB, addrA,
+                            rxBuf, dataBuf, ts, outcome));
         }
     }
 

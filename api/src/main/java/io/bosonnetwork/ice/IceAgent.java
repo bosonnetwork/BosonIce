@@ -26,6 +26,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Sans-I/O RFC 8445 ICE agent wrapping Rust {@code rice-proto}.
@@ -38,6 +39,18 @@ import java.util.List;
  * free native memory when finished.
  */
 public final class IceAgent extends NativeResource {
+    private static final AtomicLong NEXT_AGENT_ID = new AtomicLong(1L);
+    private static final long RECV_FIELD_MASK = 0x3FFF_FFFFL;
+    private static final long RECV_FLAG_HANDLED = 1L << 60;
+    private static final long RECV_FLAG_MORE = 1L << 61;
+    private static final long RECV_FLAG_IN_PLACE = 1L << 62;
+
+    private final long agentId = NEXT_AGENT_ID.getAndIncrement();
+    private InetSocketAddress cachedRecvFrom;
+    private int cachedRecvFromScope;
+    private InetSocketAddress cachedRecvTo;
+    private int cachedRecvToScope;
+
     /**
      * Creates a new ICE agent with the supplied configuration.
      *
@@ -540,6 +553,22 @@ public final class IceAgent extends NativeResource {
         }
     }
 
+    private boolean matchesCachedRecvAddrs(InetSocketAddress from, int fromScope,
+            InetSocketAddress to, int toScope) {
+        InetSocketAddress lastFrom = cachedRecvFrom;
+        InetSocketAddress lastTo = cachedRecvTo;
+        if (lastFrom == null || lastTo == null) {
+            return false;
+        }
+        boolean toMatches = (to == lastTo)
+                || (toScope == cachedRecvToScope && to.equals(lastTo));
+        if (!toMatches) {
+            return false;
+        }
+        return (from == lastFrom)
+                || (fromScope == cachedRecvFromScope && from.equals(lastFrom));
+    }
+
     /**
      * Feeds one received UDP datagram or TCP stream chunk into a stream component.
      *
@@ -566,6 +595,8 @@ public final class IceAgent extends NativeResource {
         if (transport == null) {
             throw new IllegalArgumentException("transport must not be null");
         }
+        Native.checkSocketAddress(from);
+        Native.checkSocketAddress(to);
         Native.checkDirect(packet, "packet", false);
         Native.checkWritableDirect(dataOut, "dataOut", true);
         if (nowNanos < 0) {
@@ -575,20 +606,112 @@ public final class IceAgent extends NativeResource {
         int pktLen = packet.remaining();
         int outPos = dataOut == null ? 0 : dataOut.position();
         int outLen = dataOut == null ? 0 : dataOut.remaining();
+        int fromScope = Native.scopeId(from);
+        int toScope = Native.scopeId(to);
 
         synchronized (lock) {
+            boolean useCache = matchesCachedRecvAddrs(from, fromScope, to, toScope);
             RecvResult result = Native.streamHandleRecv(
                     pointer(), streamId, componentId, transport.code(),
-                    Native.addressBytes(from), from.getPort(), Native.scopeId(from),
-                    Native.addressBytes(to), to.getPort(), Native.scopeId(to),
+                    useCache ? null : Native.addressBytes(from), useCache ? 0 : from.getPort(),
+                    useCache ? 0 : fromScope,
+                    useCache ? null : Native.addressBytes(to), useCache ? 0 : to.getPort(),
+                    useCache ? 0 : toScope,
                     packet, pktPos, pktLen,
                     dataOut, outPos, outLen,
                     nowNanos);
+            if (!useCache) {
+                cachedRecvFrom = from;
+                cachedRecvFromScope = fromScope;
+                cachedRecvTo = to;
+                cachedRecvToScope = toScope;
+            }
             packet.position(pktPos + pktLen);
             if (dataOut != null && result.dataLength() > 0) {
                 dataOut.position(outPos + result.dataLength());
             }
             return result;
+        }
+    }
+
+    /**
+     * Feeds one received UDP datagram or TCP stream chunk into a stream component without
+     * allocating a {@link RecvResult}, populating the caller-owned {@link RecvOutcome}.
+     *
+     * <p>Reads {@code [packet.position(), packet.limit())} and advances {@code packet.position()}
+     * to {@code packet.limit()} on success. When the unwrapped application payload is a contiguous
+     * sub-slice of {@code packet} and no earlier payloads are queued for the stream (for example,
+     * direct UDP or TURN ChannelData), {@link RecvOutcome#isInPlace()} is set to {@code true},
+     * {@link RecvOutcome#dataOffset()} holds the absolute starting index inside {@code packet},
+     * {@link RecvOutcome#dataLength()} holds the payload length, and {@code dataOut} is left
+     * untouched. Otherwise, if a payload is produced and fits into {@code dataOut}, it is copied
+     * into {@code dataOut} (advancing {@code dataOut.position()}), with
+     * {@link RecvOutcome#isInPlace()} set to {@code false} and {@link RecvOutcome#dataOffset()}
+     * set to the starting position written in {@code dataOut}.
+     *
+     * @param streamId stream identifier
+     * @param componentId 1-based component identifier
+     * @param transport transport protocol of the receiving socket
+     * @param from source socket address of the received packet
+     * @param to local socket address that received the packet
+     * @param packet direct input buffer containing the received wire bytes
+     * @param dataOut optional writable direct fallback buffer for non-in-place payloads (may be {@code null})
+     * @param nowNanos monotonic timestamp in nanoseconds ({@code >= 0})
+     * @param outcome reusable caller-owned outcome holder populated on success
+     */
+    public void handleRecv(int streamId, int componentId, TransportType transport,
+            InetSocketAddress from, InetSocketAddress to,
+            ByteBuffer packet, ByteBuffer dataOut, long nowNanos,
+            RecvOutcome outcome) {
+        if (transport == null) {
+            throw new IllegalArgumentException("transport must not be null");
+        }
+        if (outcome == null) {
+            throw new IllegalArgumentException("outcome must not be null");
+        }
+        Native.checkSocketAddress(from);
+        Native.checkSocketAddress(to);
+        Native.checkDirect(packet, "packet", false);
+        Native.checkWritableDirect(dataOut, "dataOut", true);
+        if (nowNanos < 0) {
+            throw new IllegalArgumentException("nowNanos must be nonnegative");
+        }
+        int pktPos = packet.position();
+        int pktLen = packet.remaining();
+        int outPos = dataOut == null ? 0 : dataOut.position();
+        int outLen = dataOut == null ? 0 : dataOut.remaining();
+        int fromScope = Native.scopeId(from);
+        int toScope = Native.scopeId(to);
+
+        synchronized (lock) {
+            boolean useCache = matchesCachedRecvAddrs(from, fromScope, to, toScope);
+            long packed = Native.streamHandleRecvInPlace(
+                    pointer(), streamId, componentId, transport.code(),
+                    useCache ? null : Native.addressBytes(from), useCache ? 0 : from.getPort(),
+                    useCache ? 0 : fromScope,
+                    useCache ? null : Native.addressBytes(to), useCache ? 0 : to.getPort(),
+                    useCache ? 0 : toScope,
+                    packet, pktPos, pktLen,
+                    dataOut, outPos, outLen,
+                    nowNanos);
+            if (!useCache) {
+                cachedRecvFrom = from;
+                cachedRecvFromScope = fromScope;
+                cachedRecvTo = to;
+                cachedRecvToScope = toScope;
+            }
+            int dataLen = (int) (packed & RECV_FIELD_MASK);
+            int relOffset = (int) ((packed >>> 30) & RECV_FIELD_MASK);
+            boolean handled = (packed & RECV_FLAG_HANDLED) != 0L;
+            boolean more = (packed & RECV_FLAG_MORE) != 0L;
+            boolean inPlace = (packed & RECV_FLAG_IN_PLACE) != 0L;
+
+            packet.position(pktPos + pktLen);
+            if (!inPlace && dataOut != null && dataLen > 0) {
+                dataOut.position(outPos + dataLen);
+            }
+            int absOffset = dataLen == 0 ? 0 : (inPlace ? pktPos + relOffset : outPos);
+            outcome.set(handled, more, inPlace, absOffset, dataLen);
         }
     }
 
@@ -652,6 +775,68 @@ public final class IceAgent extends NativeResource {
             payload.position(inPos + inLen);
             packetOut.position(outPos + info.length());
             return info;
+        }
+    }
+
+    /**
+     * Encodes an outgoing application datagram (e.g. a QUIC packet) for the component's
+     * selected candidate pair into {@code packetOut} (direct pass-through or TURN framing),
+     * reusing {@code route} to avoid per-packet {@link TransmitInfo} and
+     * {@link InetSocketAddress} allocations while the selected 5-tuple remains unchanged.
+     *
+     * <p>On success, advances {@code payload.position()} to {@code payload.limit()}, advances
+     * {@code packetOut.position()} by the returned wire byte count, and ensures {@code route}
+     * reflects the exact stream, transport, source address, destination address, and byte length
+     * for the written packet.
+     *
+     * @param streamId stream identifier
+     * @param componentId 1-based component identifier
+     * @param payload direct input buffer containing application bytes to send
+     * @param packetOut writable direct output buffer to receive wire bytes
+     * @param nowNanos monotonic timestamp in nanoseconds ({@code >= 0})
+     * @param route reusable caller-owned route cache updated automatically on route changes
+     * @return number of wire packet bytes written into {@code packetOut}
+     * @throws IceException if no pair is selected ({@link IceError#RESOURCE_NOT_FOUND}) or
+     *     {@code packetOut.remaining()} is too small ({@link IceError#BUFFER_TOO_SHORT})
+     */
+    public int sendData(int streamId, int componentId,
+            ByteBuffer payload, ByteBuffer packetOut, long nowNanos,
+            TransmitRoute route) {
+        Native.checkDirect(payload, "payload", false);
+        Native.checkWritableDirect(packetOut, "packetOut", false);
+        if (nowNanos < 0) {
+            throw new IllegalArgumentException("nowNanos must be nonnegative");
+        }
+        if (route == null) {
+            throw new IllegalArgumentException("route must not be null");
+        }
+        int inPos = payload.position();
+        int inLen = payload.remaining();
+        int outPos = packetOut.position();
+        int outLen = packetOut.remaining();
+        synchronized (lock) {
+            long expectedVersion = (route.agentId() == this.agentId) ? route.routeVersion() : 0L;
+            int raw = Native.componentSendDataCached(
+                    pointer(), streamId, componentId,
+                    payload, inPos, inLen,
+                    packetOut, outPos, outLen,
+                    nowNanos, expectedVersion,
+                    route.infoScratch, route.versionScratch);
+            int written;
+            if (raw >= 0) {
+                written = raw;
+                route.setLength(written);
+            } else {
+                written = ~raw;
+                TransmitInfo info = route.infoScratch[0];
+                route.infoScratch[0] = null;
+                long newVersion = route.versionScratch[0];
+                route.update(this.agentId, newVersion, info.streamId(),
+                        info.transport(), info.from(), info.to(), written);
+            }
+            payload.position(inPos + inLen);
+            packetOut.position(outPos + written);
+            return written;
         }
     }
 }

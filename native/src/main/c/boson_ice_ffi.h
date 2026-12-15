@@ -171,6 +171,14 @@ typedef struct {
     size_t data_len;
 } BosonIceRecvResult;
 
+typedef struct {
+    uint8_t handled;
+    uint8_t have_more_data;
+    uint8_t in_place;
+    size_t data_offset;
+    size_t data_len;
+} BosonIceRecvInPlaceResult;
+
 const char *boson_ice_version(void);
 
 int32_t boson_ice_random_string(size_t len, uint8_t *out, size_t out_len);
@@ -291,6 +299,19 @@ int32_t boson_ice_stream_handle_recv(BosonIceAgent *agent,
                                      int64_t now_nanos,
                                      BosonIceRecvResult *result_out);
 
+int32_t boson_ice_stream_handle_recv_in_place(BosonIceAgent *agent,
+                                              uint32_t stream_id,
+                                              uint32_t component_id,
+                                              uint8_t transport,
+                                              const BosonIceAddr *from_or_null,
+                                              const BosonIceAddr *to_or_null,
+                                              const uint8_t *packet,
+                                              size_t packet_len,
+                                              uint8_t *data_out,
+                                              size_t data_out_len,
+                                              int64_t now_nanos,
+                                              BosonIceRecvInPlaceResult *result_out);
+
 int32_t boson_ice_stream_poll_recv(BosonIceAgent *agent,
                                    uint32_t stream_id,
                                    uint8_t *data_out,
@@ -307,6 +328,20 @@ int32_t boson_ice_component_send_data(BosonIceAgent *agent,
                                       size_t packet_out_len,
                                       int64_t now_nanos,
                                       BosonIceTransmitInfo *info_out);
+
+int32_t boson_ice_component_send_data_cached(BosonIceAgent *agent,
+                                             uint32_t stream_id,
+                                             uint32_t component_id,
+                                             const uint8_t *payload,
+                                             size_t payload_len,
+                                             uint8_t *packet_out,
+                                             size_t packet_out_len,
+                                             int64_t now_nanos,
+                                             uint64_t expected_route_version,
+                                             uint64_t *route_version_out,
+                                             size_t *written_out,
+                                             uint8_t *route_changed_out,
+                                             BosonIceTransmitInfo *info_out);
 
 #ifdef __cplusplus
 }

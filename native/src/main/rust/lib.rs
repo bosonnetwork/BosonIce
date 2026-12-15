@@ -92,11 +92,22 @@ struct CachedTurn {
     remote_addr: SocketAddr,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedTxRoute {
+    stream_id: u32,
+    transport: TransportType,
+    from: SocketAddr,
+    to: SocketAddr,
+}
+
 pub struct BosonIceAgent {
     agent: Agent,
     pending_transmit: Option<AgentTransmit>,
     pending_recv: BTreeMap<usize, VecDeque<(usize, Vec<u8>)>>,
     selected_turns: BTreeMap<(usize, usize), Option<CachedTurn>>,
+    last_recv_addrs: Option<(SocketAddr, SocketAddr)>,
+    last_tx_route: Option<CachedTxRoute>,
+    last_tx_route_version: u64,
 }
 
 #[repr(C)]
@@ -248,6 +259,16 @@ pub struct BosonIceTransmitInfo {
 pub struct BosonIceRecvResult {
     pub handled: u8,
     pub have_more_data: u8,
+    pub data_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct BosonIceRecvInPlaceResult {
+    pub handled: u8,
+    pub have_more_data: u8,
+    pub in_place: u8,
+    pub data_offset: usize,
     pub data_len: usize,
 }
 
@@ -594,6 +615,9 @@ pub unsafe extern "C" fn boson_ice_agent_new(config: *const BosonIceConfig) -> *
             pending_transmit: None,
             pending_recv: BTreeMap::new(),
             selected_turns: BTreeMap::new(),
+            last_recv_addrs: None,
+            last_tx_route: None,
+            last_tx_route_version: 0,
         });
         Box::into_raw(wrapper)
     }))
@@ -1399,6 +1423,175 @@ pub unsafe extern "C" fn boson_ice_agent_poll_transmit(
     .unwrap_or(BOSON_ICE_ERR_FAILED)
 }
 
+unsafe fn handle_recv_core(
+    agent: *mut BosonIceAgent,
+    stream_id: u32,
+    component_id: u32,
+    transport: u8,
+    from: *const BosonIceAddr,
+    to: *const BosonIceAddr,
+    packet: *const u8,
+    packet_len: usize,
+    data_out: *mut u8,
+    data_out_len: usize,
+    now_nanos: i64,
+    allow_in_place: bool,
+) -> Result<BosonIceRecvInPlaceResult, i32> {
+    if agent.is_null()
+        || (packet_len > 0 && packet.is_null())
+        || (data_out_len > 0 && data_out.is_null())
+    {
+        return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
+    }
+    if packet_len > 0 && data_out_len > 0 {
+        let p_start = packet as usize;
+        let o_start = data_out as usize;
+        let p_end = p_start
+            .checked_add(packet_len)
+            .ok_or(BOSON_ICE_ERR_INVALID_ARGUMENT)?;
+        let o_end = o_start
+            .checked_add(data_out_len)
+            .ok_or(BOSON_ICE_ERR_INVALID_ARGUMENT)?;
+        if p_start < o_end && o_start < p_end {
+            return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
+        }
+    }
+    let transport = transport_from_c(transport)?;
+    let now = instant_from_nanos(now_nanos)?;
+    let wrapper = &mut *agent;
+
+    let (from_addr, to_addr, update_cached_addrs) = if from.is_null() && to.is_null() {
+        match wrapper.last_recv_addrs {
+            Some((f, t)) => (f, t, false),
+            None => return Err(BOSON_ICE_ERR_INVALID_ARGUMENT),
+        }
+    } else if from.is_null() || to.is_null() {
+        return Err(BOSON_ICE_ERR_INVALID_ARGUMENT);
+    } else {
+        (addr_from_c(&*from)?, addr_from_c(&*to)?, true)
+    };
+
+    let pkt_slice = if packet_len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(packet, packet_len)
+    };
+
+    let sid = stream_id as usize;
+    let cid = component_id as usize;
+
+    let queue_was_empty = wrapper.pending_recv.is_empty()
+        || wrapper
+            .pending_recv
+            .get(&sid)
+            .map(|q| q.is_empty())
+            .unwrap_or(true);
+
+    let (handled, mut written, mut data_offset, in_place, wrote_inline, overflow_inline, drained_pending) = {
+        let Some(mut stream) = wrapper.agent.mut_stream(sid) else {
+            return Err(BOSON_ICE_ERR_RESOURCE_NOT_FOUND);
+        };
+        if stream.component(cid).is_none() {
+            return Err(BOSON_ICE_ERR_RESOURCE_NOT_FOUND);
+        }
+        let transmit = Transmit::new(pkt_slice, transport, from_addr, to_addr);
+        let reply = stream.handle_incoming_data(cid, transmit, now);
+        let handled = reply.handled;
+        let mut written = 0usize;
+        let mut data_offset = 0usize;
+        let mut in_place = false;
+        let mut wrote_inline = false;
+        let mut overflow = None;
+        if let Some(data_range) = reply.data {
+            let bytes = data_range.as_ref();
+            if queue_was_empty {
+                if bytes.is_empty() {
+                    wrote_inline = true;
+                } else if allow_in_place && packet_len > 0 {
+                    let b_start = bytes.as_ptr() as usize;
+                    let p_start = packet as usize;
+                    let p_end = p_start + packet_len;
+                    if b_start >= p_start
+                        && b_start.checked_add(bytes.len()).map(|end| end <= p_end).unwrap_or(false)
+                    {
+                        data_offset = b_start - p_start;
+                        written = bytes.len();
+                        in_place = true;
+                        wrote_inline = true;
+                    } else if !data_out.is_null() && data_out_len >= bytes.len() {
+                        ptr::copy_nonoverlapping(bytes.as_ptr(), data_out, bytes.len());
+                        written = bytes.len();
+                        wrote_inline = true;
+                    } else {
+                        overflow = Some(bytes.to_vec());
+                    }
+                } else if !data_out.is_null() && data_out_len >= bytes.len() {
+                    ptr::copy_nonoverlapping(bytes.as_ptr(), data_out, bytes.len());
+                    written = bytes.len();
+                    wrote_inline = true;
+                } else {
+                    overflow = Some(bytes.to_vec());
+                }
+            } else {
+                overflow = Some(bytes.to_vec());
+            }
+        }
+        let mut drained = Vec::new();
+        if reply.have_more_data {
+            while let Some(pending) = stream.poll_recv() {
+                drained.push((pending.component_id, pending.data));
+            }
+        }
+        (handled, written, data_offset, in_place, wrote_inline, overflow, drained)
+    };
+
+    if update_cached_addrs {
+        wrapper.last_recv_addrs = Some((from_addr, to_addr));
+    }
+
+    let have_more = if overflow_inline.is_some() || !drained_pending.is_empty() || !queue_was_empty {
+        let queue = wrapper.pending_recv.entry(sid).or_default();
+        if let Some(bytes) = overflow_inline {
+            queue.push_back((cid, bytes));
+        }
+        for item in drained_pending {
+            queue.push_back(item);
+        }
+        if !wrote_inline {
+            let can_pop_inline = queue
+                .front()
+                .map(|(front_cid, bytes)| {
+                    *front_cid == cid && !data_out.is_null() && data_out_len >= bytes.len()
+                })
+                .unwrap_or(false);
+            if can_pop_inline {
+                if let Some((_, bytes)) = queue.pop_front() {
+                    if !bytes.is_empty() {
+                        ptr::copy_nonoverlapping(bytes.as_ptr(), data_out, bytes.len());
+                    }
+                    written = bytes.len();
+                    data_offset = 0;
+                }
+            }
+        }
+        let empty = queue.is_empty();
+        if empty {
+            wrapper.pending_recv.remove(&sid);
+        }
+        !empty
+    } else {
+        false
+    };
+
+    Ok(BosonIceRecvInPlaceResult {
+        handled: u8::from(handled),
+        have_more_data: u8::from(have_more),
+        in_place: u8::from(in_place),
+        data_offset,
+        data_len: written,
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn boson_ice_stream_handle_recv(
     agent: *mut BosonIceAgent,
@@ -1415,135 +1608,76 @@ pub unsafe extern "C" fn boson_ice_stream_handle_recv(
     result_out: *mut BosonIceRecvResult,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        if agent.is_null()
-            || from.is_null()
-            || to.is_null()
-            || result_out.is_null()
-            || (packet_len > 0 && packet.is_null())
-            || (data_out_len > 0 && data_out.is_null())
-        {
+        if result_out.is_null() {
             return BOSON_ICE_ERR_INVALID_ARGUMENT;
         }
-        if packet_len > 0 && data_out_len > 0 {
-            let p_start = packet as usize;
-            let o_start = data_out as usize;
-            let p_end = match p_start.checked_add(packet_len) {
-                Some(end) => end,
-                None => return BOSON_ICE_ERR_INVALID_ARGUMENT,
-            };
-            let o_end = match o_start.checked_add(data_out_len) {
-                Some(end) => end,
-                None => return BOSON_ICE_ERR_INVALID_ARGUMENT,
-            };
-            if p_start < o_end && o_start < p_end {
-                return BOSON_ICE_ERR_INVALID_ARGUMENT;
+        match handle_recv_core(
+            agent,
+            stream_id,
+            component_id,
+            transport,
+            from,
+            to,
+            packet,
+            packet_len,
+            data_out,
+            data_out_len,
+            now_nanos,
+            false,
+        ) {
+            Ok(res) => {
+                *result_out = BosonIceRecvResult {
+                    handled: res.handled,
+                    have_more_data: res.have_more_data,
+                    data_len: res.data_len,
+                };
+                BOSON_ICE_OK
             }
+            Err(code) => code,
         }
-        let transport = match transport_from_c(transport) {
-            Ok(t) => t,
-            Err(code) => return code,
-        };
-        let from_addr = match addr_from_c(unsafe { &*from }) {
-            Ok(a) => a,
-            Err(code) => return code,
-        };
-        let to_addr = match addr_from_c(unsafe { &*to }) {
-            Ok(a) => a,
-            Err(code) => return code,
-        };
-        let now = match instant_from_nanos(now_nanos) {
-            Ok(i) => i,
-            Err(code) => return code,
-        };
-        let pkt_slice = if packet_len == 0 {
-            &[][..]
-        } else {
-            unsafe { slice::from_raw_parts(packet, packet_len) }
-        };
+    }))
+    .unwrap_or(BOSON_ICE_ERR_FAILED)
+}
 
-        let wrapper = unsafe { &mut *agent };
-        let sid = stream_id as usize;
-        let cid = component_id as usize;
-
-        let queue_was_empty = wrapper
-            .pending_recv
-            .get(&sid)
-            .map(|q| q.is_empty())
-            .unwrap_or(true);
-
-        let (handled, mut written, wrote_inline, overflow_inline, drained_pending) = {
-            let Some(mut stream) = wrapper.agent.mut_stream(sid) else {
-                return BOSON_ICE_ERR_RESOURCE_NOT_FOUND;
-            };
-            if stream.component(cid).is_none() {
-                return BOSON_ICE_ERR_RESOURCE_NOT_FOUND;
+#[no_mangle]
+pub unsafe extern "C" fn boson_ice_stream_handle_recv_in_place(
+    agent: *mut BosonIceAgent,
+    stream_id: u32,
+    component_id: u32,
+    transport: u8,
+    from_or_null: *const BosonIceAddr,
+    to_or_null: *const BosonIceAddr,
+    packet: *const u8,
+    packet_len: usize,
+    data_out: *mut u8,
+    data_out_len: usize,
+    now_nanos: i64,
+    result_out: *mut BosonIceRecvInPlaceResult,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if result_out.is_null() {
+            return BOSON_ICE_ERR_INVALID_ARGUMENT;
+        }
+        match handle_recv_core(
+            agent,
+            stream_id,
+            component_id,
+            transport,
+            from_or_null,
+            to_or_null,
+            packet,
+            packet_len,
+            data_out,
+            data_out_len,
+            now_nanos,
+            true,
+        ) {
+            Ok(res) => {
+                *result_out = res;
+                BOSON_ICE_OK
             }
-            let transmit = Transmit::new(pkt_slice, transport, from_addr, to_addr);
-            let reply = stream.handle_incoming_data(cid, transmit, now);
-            let handled = reply.handled;
-            let mut written = 0usize;
-            let mut wrote_inline = false;
-            let mut overflow = None;
-            if let Some(data_range) = reply.data {
-                let bytes = data_range.as_ref();
-                if queue_was_empty && !data_out.is_null() && data_out_len >= bytes.len() {
-                    if !bytes.is_empty() {
-                        unsafe {
-                            ptr::copy_nonoverlapping(bytes.as_ptr(), data_out, bytes.len());
-                        }
-                    }
-                    written = bytes.len();
-                    wrote_inline = true;
-                } else {
-                    overflow = Some(bytes.to_vec());
-                }
-            }
-            let mut drained = Vec::new();
-            if reply.have_more_data {
-                while let Some(pending) = stream.poll_recv() {
-                    drained.push((pending.component_id, pending.data));
-                }
-            }
-            (handled, written, wrote_inline, overflow, drained)
-        };
-
-        let queue = wrapper.pending_recv.entry(sid).or_default();
-        if let Some(bytes) = overflow_inline {
-            queue.push_back((cid, bytes));
+            Err(code) => code,
         }
-
-        for item in drained_pending {
-            queue.push_back(item);
-        }
-
-        if !wrote_inline {
-            let can_pop_inline = queue
-                .front()
-                .map(|(front_cid, bytes)| {
-                    *front_cid == cid && !data_out.is_null() && data_out_len >= bytes.len()
-                })
-                .unwrap_or(false);
-            if can_pop_inline {
-                if let Some((_, bytes)) = queue.pop_front() {
-                    if !bytes.is_empty() {
-                        unsafe {
-                            ptr::copy_nonoverlapping(bytes.as_ptr(), data_out, bytes.len());
-                        }
-                    }
-                    written = bytes.len();
-                }
-            }
-        }
-
-        let have_more = !queue.is_empty();
-        unsafe {
-            *result_out = BosonIceRecvResult {
-                handled: u8::from(handled),
-                have_more_data: u8::from(have_more),
-                data_len: written,
-            };
-        }
-        BOSON_ICE_OK
     }))
     .unwrap_or(BOSON_ICE_ERR_FAILED)
 }
@@ -1570,15 +1704,31 @@ pub unsafe extern "C" fn boson_ice_stream_poll_recv(
         if wrapper.agent.stream(sid).is_none() {
             return BOSON_ICE_ERR_RESOURCE_NOT_FOUND;
         }
-        let queue = wrapper.pending_recv.entry(sid).or_default();
-        if queue.is_empty() {
+        let needs_drain = wrapper
+            .pending_recv
+            .get(&sid)
+            .map(|q| q.is_empty())
+            .unwrap_or(true);
+        if needs_drain {
             if let Some(mut stream) = wrapper.agent.mut_stream(sid) {
                 while let Some(pending) = stream.poll_recv() {
-                    queue.push_back((pending.component_id, pending.data));
+                    wrapper
+                        .pending_recv
+                        .entry(sid)
+                        .or_default()
+                        .push_back((pending.component_id, pending.data));
                 }
             }
         }
+        let Some(queue) = wrapper.pending_recv.get_mut(&sid) else {
+            unsafe {
+                *component_id_out = 0;
+                *written_out = 0;
+            }
+            return 0;
+        };
         let Some((front_cid, front_bytes)) = queue.front() else {
+            wrapper.pending_recv.remove(&sid);
             unsafe {
                 *component_id_out = 0;
                 *written_out = 0;
@@ -1597,6 +1747,9 @@ pub unsafe extern "C" fn boson_ice_stream_poll_recv(
         let Some((_, bytes)) = queue.pop_front() else {
             return 0;
         };
+        if queue.is_empty() {
+            wrapper.pending_recv.remove(&sid);
+        }
         if !bytes.is_empty() {
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr(), data_out, bytes.len());
@@ -1666,6 +1819,109 @@ pub unsafe extern "C" fn boson_ice_component_send_data(
         if !data.is_empty() {
             unsafe {
                 ptr::copy_nonoverlapping(data.as_ptr(), packet_out, data.len());
+            }
+        }
+        BOSON_ICE_OK
+    }))
+    .unwrap_or(BOSON_ICE_ERR_FAILED)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn boson_ice_component_send_data_cached(
+    agent: *mut BosonIceAgent,
+    stream_id: u32,
+    component_id: u32,
+    payload: *const u8,
+    payload_len: usize,
+    packet_out: *mut u8,
+    packet_out_len: usize,
+    now_nanos: i64,
+    expected_route_version: u64,
+    route_version_out: *mut u64,
+    written_out: *mut usize,
+    route_changed_out: *mut u8,
+    info_out: *mut BosonIceTransmitInfo,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if agent.is_null()
+            || route_version_out.is_null()
+            || written_out.is_null()
+            || route_changed_out.is_null()
+            || info_out.is_null()
+            || (payload_len > 0 && payload.is_null())
+            || (packet_out_len > 0 && packet_out.is_null())
+        {
+            return BOSON_ICE_ERR_INVALID_ARGUMENT;
+        }
+        let now = match instant_from_nanos(now_nanos) {
+            Ok(i) => i,
+            Err(code) => return code,
+        };
+        let payload_slice = if payload_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(payload, payload_len) }
+        };
+
+        let wrapper = unsafe { &mut *agent };
+        let transmit = {
+            let Some(mut stream) = wrapper.agent.mut_stream(stream_id as usize) else {
+                return BOSON_ICE_ERR_RESOURCE_NOT_FOUND;
+            };
+            let Some(mut component) = stream.mut_component(component_id as usize) else {
+                return BOSON_ICE_ERR_RESOURCE_NOT_FOUND;
+            };
+            match component.send(payload_slice, now) {
+                Ok(t) => t,
+                Err(e) => return map_error(e),
+            }
+        };
+
+        let data = transmit.data.as_ref();
+        unsafe {
+            *written_out = data.len();
+        }
+        if packet_out_len < data.len() {
+            unsafe {
+                *route_changed_out = 0;
+            }
+            return BOSON_ICE_ERR_BUFFER_TOO_SHORT;
+        }
+        if !data.is_empty() {
+            unsafe {
+                ptr::copy_nonoverlapping(data.as_ptr(), packet_out, data.len());
+            }
+        }
+
+        let route = CachedTxRoute {
+            stream_id,
+            transport: transmit.transport,
+            from: transmit.from,
+            to: transmit.to,
+        };
+        if wrapper.last_tx_route != Some(route) {
+            wrapper.last_tx_route = Some(route);
+            let next = wrapper.last_tx_route_version.wrapping_add(1);
+            wrapper.last_tx_route_version = if next == 0 { 1 } else { next };
+        }
+        let version = wrapper.last_tx_route_version;
+        unsafe {
+            *route_version_out = version;
+        }
+        if expected_route_version != 0 && expected_route_version == version {
+            unsafe {
+                *route_changed_out = 0;
+            }
+        } else {
+            unsafe {
+                *route_changed_out = 1;
+                *info_out = BosonIceTransmitInfo {
+                    stream_id,
+                    transport: transport_to_c(transmit.transport),
+                    from: addr_to_c(transmit.from),
+                    to: addr_to_c(transmit.to),
+                    len: data.len(),
+                };
             }
         }
         BOSON_ICE_OK

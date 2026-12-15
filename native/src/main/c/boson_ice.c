@@ -1304,8 +1304,14 @@ JNIEXPORT jobject JNICALL JN(streamHandleRecv)(JNIEnv *env, jclass type, jlong h
         return NULL;
     }
     BosonIceAddr c_from, c_to;
-    if (!to_c_addr(env, from_addr, from_port, from_scope_id, &c_from)) return NULL;
-    if (!to_c_addr(env, to_addr, to_port, to_scope_id, &c_to)) return NULL;
+    const BosonIceAddr *from_ptr = NULL;
+    const BosonIceAddr *to_ptr = NULL;
+    if (from_addr != NULL || to_addr != NULL) {
+        if (!to_c_addr(env, from_addr, from_port, from_scope_id, &c_from)) return NULL;
+        if (!to_c_addr(env, to_addr, to_port, to_scope_id, &c_to)) return NULL;
+        from_ptr = &c_from;
+        to_ptr = &c_to;
+    }
 
     uint8_t *pkt_ptr = NULL;
     size_t pkt_size = 0;
@@ -1329,7 +1335,7 @@ JNIEXPORT jobject JNICALL JN(streamHandleRecv)(JNIEnv *env, jclass type, jlong h
     BosonIceRecvResult res;
     int32_t rc = boson_ice_stream_handle_recv(PTR(BosonIceAgent, handle),
                                               (uint32_t) stream_id, (uint32_t) component_id,
-                                              (uint8_t) transport, &c_from, &c_to,
+                                              (uint8_t) transport, from_ptr, to_ptr,
                                               pkt_ptr, pkt_size, out_ptr, out_size,
                                               now_nanos, &res);
     if (rc < 0) {
@@ -1344,6 +1350,69 @@ JNIEXPORT jobject JNICALL JN(streamHandleRecv)(JNIEnv *env, jclass type, jlong h
                                     (jint) res.data_len);
     (*env)->DeleteLocalRef(env, cls);
     return obj;
+}
+
+JNIEXPORT jlong JNICALL JN(streamHandleRecvInPlace)(JNIEnv *env, jclass type, jlong handle,
+                                                    jint stream_id, jint component_id, jint transport,
+                                                    jbyteArray from_addr, jint from_port, jint from_scope_id,
+                                                    jbyteArray to_addr, jint to_port, jint to_scope_id,
+                                                    jobject packet, jint packet_pos, jint packet_len,
+                                                    jobject data_out, jint data_out_pos, jint data_out_len,
+                                                    jlong now_nanos) {
+    (void) type;
+    if (stream_id < 0 || component_id <= 0 || transport < 0 || transport > 1) {
+        throw_iae(env, "Invalid streamId, componentId, or transport");
+        return -1;
+    }
+    BosonIceAddr c_from, c_to;
+    const BosonIceAddr *from_ptr = NULL;
+    const BosonIceAddr *to_ptr = NULL;
+    if (from_addr != NULL || to_addr != NULL) {
+        if (!to_c_addr(env, from_addr, from_port, from_scope_id, &c_from)) return -1;
+        if (!to_c_addr(env, to_addr, to_port, to_scope_id, &c_to)) return -1;
+        from_ptr = &c_from;
+        to_ptr = &c_to;
+    }
+
+    uint8_t *pkt_ptr = NULL;
+    size_t pkt_size = 0;
+    if (!direct_slice(env, packet, packet_pos, packet_len, false, &pkt_ptr, &pkt_size)) return -1;
+
+    uint8_t *out_ptr = NULL;
+    size_t out_size = 0;
+    if (!direct_slice(env, data_out, data_out_pos, data_out_len, true, &out_ptr, &out_size)) return -1;
+
+    if (pkt_size > 0 && out_size > 0) {
+        uintptr_t p_start = (uintptr_t) pkt_ptr;
+        uintptr_t p_end = p_start + pkt_size;
+        uintptr_t o_start = (uintptr_t) out_ptr;
+        uintptr_t o_end = o_start + out_size;
+        if (p_start < o_end && o_start < p_end) {
+            throw_iae(env, "packet and dataOut buffers must not overlap");
+            return -1;
+        }
+    }
+
+    BosonIceRecvInPlaceResult res;
+    int32_t rc = boson_ice_stream_handle_recv_in_place(PTR(BosonIceAgent, handle),
+                                                       (uint32_t) stream_id, (uint32_t) component_id,
+                                                       (uint8_t) transport, from_ptr, to_ptr,
+                                                       pkt_ptr, pkt_size, out_ptr, out_size,
+                                                       now_nanos, &res);
+    if (rc < 0) {
+        throw_ice(env, rc, 0);
+        return -1;
+    }
+    if (res.data_len > 0x3FFFFFFFu || res.data_offset > 0x3FFFFFFFu) {
+        throw_ice(env, BOSON_ICE_ERR_INVALID_ARGUMENT, 0);
+        return -1;
+    }
+    uint64_t packed = ((uint64_t) res.data_len)
+        | (((uint64_t) res.data_offset) << 30)
+        | (res.handled ? (1ULL << 60) : 0ULL)
+        | (res.have_more_data ? (1ULL << 61) : 0ULL)
+        | (res.in_place ? (1ULL << 62) : 0ULL);
+    return (jlong) packed;
 }
 
 JNIEXPORT jobject JNICALL JN(streamPollRecv)(JNIEnv *env, jclass type, jlong handle,
@@ -1406,4 +1475,61 @@ JNIEXPORT jobject JNICALL JN(componentSendData)(JNIEnv *env, jclass type, jlong 
         return NULL;
     }
     return from_c_transmit_info(env, &info);
+}
+
+JNIEXPORT jint JNICALL JN(componentSendDataCached)(JNIEnv *env, jclass type, jlong handle,
+                                                   jint stream_id, jint component_id,
+                                                   jobject payload, jint payload_pos, jint payload_len,
+                                                   jobject packet_out, jint packet_out_pos, jint packet_out_len,
+                                                   jlong now_nanos, jlong expected_route_version,
+                                                   jobjectArray route_info_out, jlongArray route_version_out) {
+    (void) type;
+    if (stream_id < 0 || component_id <= 0 || !route_info_out || !route_version_out) {
+        throw_iae(env, "Invalid streamId, componentId, or route output buffers");
+        return 0;
+    }
+    uint8_t *in_ptr = NULL;
+    size_t in_size = 0;
+    if (!direct_slice(env, payload, payload_pos, payload_len, false, &in_ptr, &in_size)) return 0;
+
+    uint8_t *out_ptr = NULL;
+    size_t out_size = 0;
+    if (!direct_slice(env, packet_out, packet_out_pos, packet_out_len, false, &out_ptr, &out_size)) return 0;
+
+    uint64_t route_version = 0;
+    size_t written = 0;
+    uint8_t route_changed = 0;
+    BosonIceTransmitInfo info;
+    int32_t rc = boson_ice_component_send_data_cached(PTR(BosonIceAgent, handle),
+                                                      (uint32_t) stream_id, (uint32_t) component_id,
+                                                      in_ptr, in_size, out_ptr, out_size,
+                                                      now_nanos, (uint64_t) expected_route_version,
+                                                      &route_version, &written, &route_changed, &info);
+    if (rc < 0) {
+        jint req = (rc == BOSON_ICE_ERR_BUFFER_TOO_SHORT && written <= (size_t) INT_MAX)
+            ? (jint) written : 0;
+        throw_ice(env, rc, req);
+        return 0;
+    }
+    if (written > (size_t) INT_MAX) {
+        throw_ice(env, BOSON_ICE_ERR_INVALID_ARGUMENT, 0);
+        return 0;
+    }
+    if (route_changed) {
+        if ((*env)->GetArrayLength(env, route_info_out) < 1
+                || (*env)->GetArrayLength(env, route_version_out) < 1) {
+            throw_iae(env, "Route output arrays must have length >= 1");
+            return 0;
+        }
+        jobject tx_info = from_c_transmit_info(env, &info);
+        if ((*env)->ExceptionCheck(env) || !tx_info) return 0;
+        (*env)->SetObjectArrayElement(env, route_info_out, 0, tx_info);
+        (*env)->DeleteLocalRef(env, tx_info);
+        if ((*env)->ExceptionCheck(env)) return 0;
+        jlong ver = (jlong) route_version;
+        (*env)->SetLongArrayRegion(env, route_version_out, 0, 1, &ver);
+        if ((*env)->ExceptionCheck(env)) return 0;
+        return (written == (size_t) INT_MAX) ? INT_MIN : (-(jint) written - 1);
+    }
+    return (jint) written;
 }

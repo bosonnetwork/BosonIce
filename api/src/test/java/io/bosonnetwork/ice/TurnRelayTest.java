@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -309,6 +310,50 @@ class TurnRelayTest {
             byte[] gotA = new byte[resA.dataLength()];
             dataBuf.get(gotA);
             assertArrayEquals(quicFromB, gotA);
+
+            // Verify cached-route TX and in-place RX over TURN-UDP relay (non-zero buffer offset).
+            TransmitRoute routeA = new TransmitRoute();
+            inA.clear();
+            inA.put(quicFromA).flip();
+            wireA.clear();
+            int lenA1 = agentA.sendData(streamA, compA, inA, wireA, now, routeA);
+            assertEquals(TransportType.UDP, routeA.transport());
+            assertEquals(clientTurnSockA, routeA.from());
+            assertEquals(turnServerAddr, routeA.to());
+            assertTrue(lenA1 > quicFromA.length);
+            InetSocketAddress firstTurnFrom = routeA.from();
+            InetSocketAddress firstTurnTo = routeA.to();
+
+            inA.clear();
+            inA.put(quicFromA).flip();
+            wireA.clear();
+            int lenA2 = agentA.sendData(streamA, compA, inA, wireA, now, routeA);
+            assertEquals(lenA1, lenA2);
+            assertSame(firstTurnFrom, routeA.from());
+            assertSame(firstTurnTo, routeA.to());
+
+            // Unwrap TURN-wrapped packet from B using RecvOutcome at non-zero rxBuf position.
+            rxBuf.clear();
+            rxBuf.position(24);
+            rxBuf.put(wrappedForA);
+            rxBuf.limit(24 + wrappedForA.length).position(24);
+            dataBuf.clear();
+            RecvOutcome outcomeA = new RecvOutcome();
+            agentA.handleRecv(streamA, compA, TransportType.UDP,
+                    turnServerAddr, clientTurnSockA, rxBuf, dataBuf, now, outcomeA);
+            assertFalse(outcomeA.hasMoreData());
+            assertEquals(quicFromB.length, outcomeA.dataLength());
+            byte[] gotAInPlace = new byte[outcomeA.dataLength()];
+            if (outcomeA.isInPlace()) {
+                assertTrue(outcomeA.dataOffset() > 24, "TURN header should advance in-place dataOffset");
+                assertEquals(0, dataBuf.position());
+                rxBuf.limit(outcomeA.dataOffset() + outcomeA.dataLength()).position(outcomeA.dataOffset());
+                rxBuf.get(gotAInPlace);
+            } else {
+                dataBuf.limit(outcomeA.dataOffset() + outcomeA.dataLength()).position(outcomeA.dataOffset());
+                dataBuf.get(gotAInPlace);
+            }
+            assertArrayEquals(quicFromB, gotAInPlace);
 
             // Graceful close must send TURN Refresh(Lifetime=0) DELETE and emit REMOVE_SOCKET + CLOSED.
             agentA.initiateClose(now + ONE_MS);

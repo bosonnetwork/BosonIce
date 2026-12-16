@@ -3,7 +3,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.bosonnetwork</groupId>
     <artifactId>boson-ice-parent</artifactId>
-    <version>0.4.3.1-SNAPSHOT</version>
+    <version>0.4.3.1</version>
     <packaging>pom</packaging>
     <name>Boson Ice Parent</name>
     <description>Independent build and distribution for BosonIce.</description>
@@ -40,7 +40,7 @@
         <central.skipUpload>false</central.skipUpload>
         <junit.version>5.14.4</junit.version>
         <junit.platform.version>1.14.4</junit.platform.version>
-        <project.build.outputTimestamp>2026-12-02T14:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-16T05:38:59Z</project.build.outputTimestamp>
     </properties>
     <modules>
         <module>native</module>

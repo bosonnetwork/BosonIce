@@ -3,7 +3,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.bosonnetwork</groupId>
     <artifactId>boson-ice-parent</artifactId>
-    <version>0.4.3.1</version>
+    <version>0.4.3.2-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>Boson Ice Parent</name>
     <description>Independent build and distribution for BosonIce.</description>
@@ -27,20 +27,20 @@
         <connection>scm:git:https://github.com/bosonnetwork/BosonIce.git</connection>
         <developerConnection>scm:git:ssh://git@github.com/bosonnetwork/BosonIce.git</developerConnection>
         <url>https://github.com/bosonnetwork/BosonIce</url>
-        <tag>v${project.version}</tag>
+        <tag>${project.version}</tag>
     </scm>
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>11</maven.compiler.release>
         <rice.proto.version>0.4.3</rice.proto.version>
-        <ice.binding.abi>1</ice.binding.abi>
+        <ice.binding.abi>2</ice.binding.abi>
         <native.skip>false</native.skip>
         <native.staged.dir>${maven.multiModuleProjectDirectory}/.build/staged</native.staged.dir>
         <native.test.libraries>${maven.multiModuleProjectDirectory}/native/target/native-install/test-libraries</native.test.libraries>
         <central.skipUpload>false</central.skipUpload>
         <junit.version>5.14.4</junit.version>
         <junit.platform.version>1.14.4</junit.platform.version>
-        <project.build.outputTimestamp>2026-12-16T05:38:59Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-16T06:26:00Z</project.build.outputTimestamp>
     </properties>
     <modules>
         <module>native</module>
